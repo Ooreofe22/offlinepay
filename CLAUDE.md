@@ -46,20 +46,22 @@ The byte formats, field sizes and verification order are specified in `docs/PROT
 4. **The receiver is always paid** for a payment that passed the offline checks. Fraud is recovered from the payer, and the payer's device is frozen. This is the bank guarantee the report argues for.
 5. **Every rejection is written to the security-event log** (`SecurityEvent`) with its reason. The log is the evidence for Chapter 4.
 6. Money moves from the reserve first; any shortfall comes from the payer's main balance.
-7. Stack: Java 21, Spring Boot 3.3.4, PostgreSQL (H2 in tests), jjwt 0.12.6. Keep the versions pinned, because Chapter 3 must list exact versions.
+7. Stack: Java 21, Spring Boot 3.3.4, PostgreSQL on Neon in production (H2 in dev and tests), jjwt 0.12.6. Keep the versions pinned, because Chapter 3 must list exact versions.
 
 ## Current state
 
 - **Already exists:**
-  - 47 Java files: auth (OTP via email, JWT, sessions), admin endpoints, offline wallet, devices, settlement, and the protocol classes.
-  - Tests: `ProtocolTest`, `SettlementIntegrationTest`, plus `PhoneSimulator` for building fake devices, certificates and tokens.
+  - Java code: auth (OTP via email, JWT, sessions), admin endpoints, offline wallet, devices, settlement, and the protocol classes.
+  - Admin portal: plain HTML/CSS/JS in `src/main/resources/static/portal/`, served at `/portal/`, using the `/admin/*` API with the `X-Admin-Key` header (checked by `AdminKeyFilter`).
+  - Deployment: Dockerfile + `railway.json` for Railway, Neon PostgreSQL via `DATABASE_URL`/`DATABASE_USERNAME`/`DATABASE_PASSWORD`. Steps in `docs/DEPLOYMENT.md`. The prod profile refuses to start with weak secrets (`ProductionSettingsCheck`).
+  - Tests: `ProtocolTest`, `SettlementIntegrationTest`, `AdminPortalTest`, plus `PhoneSimulator` for building fake devices, certificates and tokens.
 - **Endpoints:**
   - `/auth/signup/*`, `/auth/login/*`, `/auth/refresh`, `/auth/logout`
   - `/offline/bank-public-key`
   - `/offline/devices`
   - `/offline/wallet` (plus `/load`, `/unload` and `/certificate`)
   - `/offline/sync`, `/offline/payments`
-  - `/admin/*`: stats, accounts, devices, payments, security events
+  - `/admin/*`: stats, accounts (list, detail, suspend, reactivate), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events
 - **Not built yet:** everything in "Work to do" below.
 
 ## Work to do
@@ -84,7 +86,7 @@ These come from the security test plan. None of them changes the byte format.
    - Place these checks next to the certificate-consistency checks.
 2. **Revocation list** (fixes attack 15).
    - Add a `revoked_certificates` table: serial, device id, revokedAt, reason.
-   - Freezing a device (add `POST /offline/devices/{id}/freeze` for the owner; admin freeze already exists) revokes its current certificate.
+   - Freezing a device (add `POST /offline/devices/{id}/freeze` for the owner; admin freeze `POST /admin/devices/{id}/freeze` already exists and must also revoke) revokes its current certificate.
    - Every sync response returns the serials revoked within the last 7 days, because older certificates have expired anyway.
    - At settlement, a payment signed **after** the freeze time from a revoked certificate is still credited to a receiver who had not synced since the freeze. The loss is recorded against the bank, capped at the offline balance, and the owner is refunded. If the receiver had already received the revocation list, reject with `CERTIFICATE_REVOKED`.
    - The liability table is in `docs/DESIGN_DECISIONS.md`.

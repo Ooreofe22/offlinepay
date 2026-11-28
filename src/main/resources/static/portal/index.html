@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owo Bank Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+
+<!-- Sign in -->
+<section id="login" class="login" hidden>
+  <form id="loginForm" class="login-card">
+    <p class="brand"><span class="brand-mark" aria-hidden="true">₦</span> Owo</p>
+    <h1>Bank console</h1>
+    <p class="muted">Enter the admin key set on the server as <code>ADMIN_API_KEY</code>.</p>
+    <label for="keyInput">Admin key</label>
+    <input id="keyInput" type="password" autocomplete="current-password" required>
+    <p id="loginError" class="form-error" role="alert"></p>
+    <button type="submit" class="btn primary">Open console</button>
+  </form>
+</section>
+
+<!-- Console -->
+<div id="app" class="app" hidden>
+  <nav class="rail" aria-label="Sections">
+    <p class="brand"><span class="brand-mark" aria-hidden="true">₦</span> Owo <span class="brand-sub">simulated bank</span></p>
+    <ul>
+      <li><a href="#overview" data-view="overview">Overview</a></li>
+      <li><a href="#accounts" data-view="accounts">Accounts</a></li>
+      <li><a href="#devices" data-view="devices">Devices</a></li>
+      <li><a href="#payments" data-view="payments">Payments</a></li>
+      <li><a href="#security" data-view="security">Security log</a></li>
+    </ul>
+    <div class="rail-foot">
+      <p id="liveStatus" class="live" aria-live="polite">Connecting</p>
+      <button id="lockBtn" type="button" class="btn quiet">Lock console</button>
+    </div>
+  </nav>
+
+  <main id="main" tabindex="-1">
+    <!-- Overview -->
+    <section data-panel="overview">
+      <p id="statement" class="statement"></p>
+      <div class="split">
+        <div>
+          <h2>Latest payments</h2>
+          <ol id="feedPayments" class="feed"></ol>
+        </div>
+        <div>
+          <h2>Latest security events</h2>
+          <ol id="feedEvents" class="feed"></ol>
+        </div>
+      </div>
+      <h2>What settlement rejected or caught, by check</h2>
+      <div id="checkBars" class="bars"></div>
+    </section>
+
+    <!-- Accounts -->
+    <section data-panel="accounts" hidden>
+      <header class="panel-head">
+        <h1>Accounts</h1>
+        <input id="accountSearch" type="search" placeholder="Search by name or email" aria-label="Search accounts">
+      </header>
+      <div id="accountsTable" class="table-wrap"></div>
+    </section>
+
+    <!-- Devices -->
+    <section data-panel="devices" hidden>
+      <header class="panel-head">
+        <h1>Devices</h1>
+      </header>
+      <p class="muted intro">A frozen device can't load money or renew its certificate. Payments it already signed still reach their receivers.</p>
+      <div id="devicesTable" class="table-wrap"></div>
+    </section>
+
+    <!-- Payments -->
+    <section data-panel="payments" hidden>
+      <header class="panel-head">
+        <h1>Payments</h1>
+        <div class="segmented" role="group" aria-label="Show">
+          <button type="button" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-filter="flagged" aria-pressed="false">Fraud only</button>
+        </div>
+      </header>
+      <div id="paymentsTable" class="table-wrap"></div>
+    </section>
+
+    <!-- Security log -->
+    <section data-panel="security" hidden>
+      <header class="panel-head">
+        <h1>Security log</h1>
+        <select id="eventFilter" aria-label="Filter by check"><option value="">Every check</option></select>
+      </header>
+      <div id="eventsTable" class="table-wrap"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Detail drawer (account or payment) -->
+<dialog id="drawer" class="drawer" aria-labelledby="drawerTitle">
+  <header class="drawer-head">
+    <h2 id="drawerTitle"></h2>
+    <button type="button" class="btn quiet" data-close>Close</button>
+  </header>
+  <div id="drawerBody" class="drawer-body"></div>
+</dialog>
+
+<!-- Freeze a device -->
+<dialog id="freezeDialog" class="modal" aria-labelledby="freezeTitle">
+  <form id="freezeForm" method="dialog">
+    <h2 id="freezeTitle">Freeze device</h2>
+    <p id="freezeWho" class="muted"></p>
+    <label for="freezeReason">Reason, shown to the owner</label>
+    <input id="freezeReason" maxlength="120" placeholder="Owner reported the phone stolen">
+    <div class="modal-actions">
+      <button type="button" class="btn quiet" data-close>Cancel</button>
+      <button type="submit" class="btn danger">Freeze device</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="portal.js"></script>
+</body>
+</html>

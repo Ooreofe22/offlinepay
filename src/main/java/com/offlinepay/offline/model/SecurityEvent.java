@@ -1,5 +1,7 @@
 package com.offlinepay.offline.model;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -24,6 +26,7 @@ public class SecurityEvent {
     private SecurityEventType type;
 
     private String submittedByUserId;
+    @JsonSerialize(using = ToStringSerializer.class) // 63-bit ID: JavaScript would round it as a number
     private Long payerDeviceId;
     private String paymentId;
     private String detail;

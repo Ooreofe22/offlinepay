@@ -117,4 +117,4 @@ Add a hidden debug menu (debug builds only) with buttons that deliberately:
 - **Tamper**: change the amount in a token without re-signing
 - **Double-spend**: sign with the previous counter instead of the next one
 
-The receiver's phone should reject the first two on the spot; the bank dashboard should flag the third the moment either receiver syncs. `PhoneSimulator` in `src/test` shows exactly how each attack is built.
+The receiver's phone should reject the first two on the spot; the admin portal (`/portal/`) should flag the third the moment either receiver syncs. `PhoneSimulator` in `src/test` shows exactly how each attack is built.

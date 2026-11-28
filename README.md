@@ -39,16 +39,21 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 - **Bank guarantee**: an honest receiver is always paid; the bank recovers the shortfall from the cheater (offline reserve first, then main balance) and **freezes their device**
 - Row-level locking in a fixed order, so simultaneous syncs never double-credit or deadlock
 
-### Bank dashboard and audit trail
-- **Live dashboard** at `/dashboard.html` (refreshes every 2 s): accounts, settled payments, devices, blocked attacks and fraud alerts. Made for projecting during the defence
-- Admin API: statistics, accounts, devices, payments, flagged payments, security events
-- Admin can suspend/reactivate accounts and unfreeze a device after review
+### Admin portal and audit trail
+- **Admin portal** at `/portal/` (opening the server's address goes there). It refreshes every 3 s and is built to be projected during the defence:
+  - **Overview:** a live summary of money settled, bad tokens rejected and fraud caught, the latest payments and security events, and a count for each settlement check
+  - **Accounts:** search, suspend or reactivate, and a detail view with the account's phones, payments and security events
+  - **Devices:** freeze a phone (for example, reported stolen) or unfreeze it after review
+  - **Payments:** all or fraud only, with a detail view showing every field of the signed token
+  - **Security log:** every rejected token, filterable by check
+- Plain HTML, CSS and JavaScript in `src/main/resources/static/portal/`, with no build step
 - **Security event log**: every rejected or suspicious payment is recorded by type, which feeds the evaluation chapter's attack statistics
 
 ### Tests
 - `ProtocolTest`: 13 tests of the offline protocol with no server: valid payment, tampering, forged certificate, raised limit, replay, interception, expiry, over-limit, stolen certificate, counters, garbage input, Android key format, QR size. **All 13 pass.**
 - `SettlementIntegrationTest`: 11 end-to-end tests against a real database: loading, settle-once, tampering, forgery, garbage input, stranger submission, **double-spend**, **overspend**, wallet limit, unload, phone replacement
-  These were written alongside the code but have **not been run yet**: run `mvn test` and fix anything that fails before relying on them.
+- `AdminPortalTest`: 7 tests of the admin API and portal: the admin key check, account detail, freeze and unfreeze, and that the portal is served
+- All 31 pass with `mvn test`.
 - `PhoneSimulator`: a test helper that behaves like a phone, including an attack mode that reuses counters
 
 ---
@@ -105,7 +110,9 @@ Run the tests:
 mvn test
 ```
 
-Open the dashboard at **http://localhost:8081/dashboard.html** and enter the admin key (`changeme-admin-key` unless you set `ADMIN_API_KEY`).
+Open the admin portal at **http://localhost:8081/** and enter the admin key (`changeme-admin-key` unless you set `ADMIN_API_KEY`).
+
+To put it online with a Neon database, follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 **Testing from real phones:** the phones must reach your laptop. Put both on the same Wi-Fi (or your laptop's hotspot), find your laptop's local IP (`ipconfig` on Windows, `ip a` on Linux), and point the app at `http://<that-ip>:8081`. Turn airplane mode on only *after* loading the wallet.
 
@@ -115,14 +122,14 @@ Copy `.env.example` and set values as environment variables (IntelliJ: Run → E
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SPRING_PROFILE` | `dev` | `dev` = H2 + console OTPs, `prod` = PostgreSQL + real emails |
+| `SPRING_PROFILE` | `dev` | `dev` = H2 + console OTPs, `prod` = PostgreSQL + real emails. The Docker image sets `prod` |
 | `JWT_SECRET` | dev-only value | **Required in prod**, at least 32 characters |
-| `ADMIN_API_KEY` | `changeme-admin-key` | Dashboard / admin API key. Change it |
+| `ADMIN_API_KEY` | `changeme-admin-key` | Admin portal key. **Required in prod**, at least 24 characters |
 | `WALLET_SIGNUP_BONUS` | `50000` | Test naira for each new user |
 | `OFFLINE_WALLET_LIMIT` | `20000` | Max naira in an offline wallet |
 | `OFFLINE_CERT_VALIDITY_DAYS` | `7` | Certificate lifetime |
 | `OFFLINE_BANK_PRIVATE_KEY` / `OFFLINE_BANK_PUBLIC_KEY` | empty | Optional fixed bank key; otherwise generated once and stored in the database |
-| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | | PostgreSQL (prod profile) |
+| `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | | PostgreSQL such as Neon (prod profile). The URL is the JDBC form, see `docs/DEPLOYMENT.md` |
 | `RESEND_API_KEY`, `RESEND_FROM` | | Email sending (prod profile) |
 
 ---
@@ -154,7 +161,20 @@ All amounts are in **naira** in JSON; inside QR tokens they are in **kobo**. End
 | GET | `/offline/payments` | | Your settled payments, sent and received |
 
 ### Admin (header `X-Admin-Key`)
-`GET /admin/stats` · `GET /admin/accounts` · `POST /admin/accounts/{id}/suspend` · `POST /admin/accounts/{id}/reactivate` · `GET /admin/devices` · `POST /admin/devices/{id}/unfreeze` · `GET /admin/payments` · `GET /admin/payments/flagged` · `GET /admin/security-events`
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/admin/stats` | | Totals, and a count for each security event type |
+| GET | `/admin/accounts` | | All accounts |
+| GET | `/admin/accounts/{id}` | | One account with its devices, payments and security events |
+| POST | `/admin/accounts/{id}/suspend` | | Blocks new loads and phone registrations |
+| POST | `/admin/accounts/{id}/reactivate` | | |
+| GET | `/admin/devices` | | All devices |
+| POST | `/admin/devices/{id}/freeze` | `{reason?}` | Freezes an active device |
+| POST | `/admin/devices/{id}/unfreeze` | | Lifts a freeze after review |
+| GET | `/admin/payments` | | All settled payments |
+| GET | `/admin/payments/flagged` | | Double-spends and overspends only |
+| GET | `/admin/payments/{paymentId}` | | Every recorded field of one payment, including the raw token |
+| GET | `/admin/security-events` | | The security event log |
 
 ### Quick try with curl
 
@@ -180,9 +200,9 @@ curl -X POST localhost:8081/offline/wallet/load -H "Authorization: Bearer $TOKEN
 src/main/java/com/offlinepay/
 ├── auth/            OTP sign-up/login, sessions, email (reused from xpressPay-backend)
 ├── security/        JWT service and filter (reused)
-├── config/          Spring Security setup
+├── config/          Spring Security, portal routes, production settings check
 ├── model/           User, sessions, OTP codes
-├── admin/           Bank dashboard API
+├── admin/           Admin API and its X-Admin-Key filter
 ├── exception/       Consistent JSON error responses
 └── offline/
     ├── crypto/      EcKeys: P-256 keys, signing, key formats
@@ -191,9 +211,11 @@ src/main/java/com/offlinepay/
     ├── repository/  Database access
     ├── service/     BankKeyService, OfflineWalletService, SettlementService
     └── web/         OfflineController
-src/main/resources/static/dashboard.html   Live bank dashboard
+src/main/resources/static/portal/   Admin portal (HTML, CSS, JS)
 docs/PROTOCOL.md     Exact byte layouts of every QR message
 docs/ANDROID.md      How to build the phone app against this backend
+docs/DEPLOYMENT.md   Putting it online: Neon database + Railway
+Dockerfile, railway.json   Container build and Railway settings
 ```
 
 The `offline/protocol` and `offline/crypto` packages use **only the Java standard library**, so they can be copied into the Android project as they are.
@@ -204,7 +226,7 @@ The `offline/protocol` and `offline/crypto` packages use **only the Java standar
 
 - **Mock bank only**: no real money moves. A real launch needs a CBN licence or a partnership with a licensed bank or fintech.
 - **Bank key in the database**: a real bank would keep it in a hardware security module (HSM).
-- **Admin authentication** is a shared header key: fine for a demo, not for production.
+- **Admin authentication** is one shared key (checked in constant time, and the server refuses weak keys in prod): fine for a demo. A real bank would give each staff member their own login and keep an audit trail of admin actions.
 - **Unload trusts the phone** to have synced its payments first; if it lied, the next sync catches it as an overspend and recovers the money.
 - **Double-spend can only be detected, not prevented**, offline (see the threat model).
 

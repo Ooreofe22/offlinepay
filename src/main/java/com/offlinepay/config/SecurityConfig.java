@@ -1,5 +1,6 @@
 package com.offlinepay.config;
 
+import com.offlinepay.admin.AdminKeyFilter;
 import com.offlinepay.security.JwtAuthFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -12,57 +13,41 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.web.cors.CorsConfiguration;
-import org.springframework.web.cors.CorsConfigurationSource;
-import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-import java.util.Arrays;
-import java.util.List;
-
+/**
+ * Three kinds of caller:
+ *   - the phone app: JWT bearer token (JwtAuthFilter)
+ *   - the admin portal: X-Admin-Key header on /admin/** (AdminKeyFilter)
+ *   - anyone: sign-up/login, the bank's public key, and the portal's static files
+ * No CORS setup: the portal is served from this same server and the phone app is not a browser.
+ */
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
+    private final String adminApiKey;
 
-    @Value("${cors.allowed-origins:http://localhost:3000}")
-    private String allowedOrigins;
-
-    public SecurityConfig(JwtAuthFilter jwtAuthFilter) {
+    public SecurityConfig(JwtAuthFilter jwtAuthFilter, @Value("${admin.api-key}") String adminApiKey) {
         this.jwtAuthFilter = jwtAuthFilter;
+        this.adminApiKey = adminApiKey;
     }
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
-                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // return a clean 401 (not 403) when the JWT is missing or expired
                 .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .authorizeHttpRequests(auth -> auth
-                        // /admin/** is checked by the X-Admin-Key header inside AdminController
+                        // /admin/** is checked by AdminKeyFilter below
                         .requestMatchers("/auth/**", "/admin/**", "/error").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/dashboard.html", "/offline/bank-public-key").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/", "/portal", "/portal/**", "/offline/bank-public-key").permitAll()
                         // everything else (wallet, devices, sync, payments) needs a valid JWT
                         .anyRequest().authenticated())
+                .addFilterBefore(new AdminKeyFilter(adminApiKey), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
-    }
-
-    @Bean
-    public CorsConfigurationSource corsConfigurationSource() {
-        CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(Arrays.stream(allowedOrigins.split(","))
-                .map(String::trim)
-                .filter(origin -> !origin.isEmpty())
-                .toList());
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("*"));
-        configuration.setAllowCredentials(true);
-
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", configuration);
-        return source;
     }
 }

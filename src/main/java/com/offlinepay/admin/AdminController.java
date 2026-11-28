@@ -8,21 +8,17 @@ import com.offlinepay.offline.repository.OfflinePaymentRepository;
 import com.offlinepay.offline.repository.SecurityEventRepository;
 import com.offlinepay.offline.service.Money;
 import com.offlinepay.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.*;
 
 /**
- * Bank dashboard endpoints - what you project during the defence.
- * Gated by a shared X-Admin-Key header: fine for a demo, NOT production-grade auth.
+ * Bank back-office API used by the admin portal (/portal/).
+ * Every request must carry the X-Admin-Key header; AdminKeyFilter checks it before
+ * any method here runs.
  */
 @RestController
 @RequestMapping("/admin")
@@ -33,9 +29,6 @@ public class AdminController {
     private final OfflinePaymentRepository paymentRepository;
     private final SecurityEventRepository eventRepository;
 
-    @Value("${admin.api-key:changeme-admin-key}")
-    private String adminApiKey;
-
     public AdminController(UserRepository userRepository, DeviceRepository deviceRepository,
                            OfflinePaymentRepository paymentRepository, SecurityEventRepository eventRepository) {
         this.userRepository = userRepository;
@@ -45,51 +38,101 @@ public class AdminController {
     }
 
     @GetMapping("/stats")
-    public ResponseEntity<?> stats(@RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
+    public Map<String, Object> stats() {
         Map<String, Long> attacks = new LinkedHashMap<>();
         Arrays.stream(SecurityEventType.values()).forEach(t -> attacks.put(t.name(), eventRepository.countByType(t)));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("users", userRepository.count());
         body.put("devices", deviceRepository.count());
-        body.put("frozenDevices", deviceRepository.findByStatusOrderByUpdatedAtDesc(DeviceStatus.FROZEN).size());
+        body.put("frozenDevices", deviceRepository.countByStatus(DeviceStatus.FROZEN));
         body.put("settledPayments", paymentRepository.count());
         body.put("settledVolume", Money.toNaira(paymentRepository.totalVolumeKobo()));
         body.put("doubleSpends", paymentRepository.countByFraudFlag(FraudFlag.DOUBLE_SPEND));
         body.put("overspends", paymentRepository.countByFraudFlag(FraudFlag.OVERSPEND));
         body.put("securityEventsByType", attacks);
-        return ResponseEntity.ok(body);
+        return body;
     }
 
+    // ---- accounts ----
+
     @GetMapping("/accounts")
+    public List<AccountView> accounts() {
+        return userRepository.findAllByOrderByCreatedAtDesc().stream().map(AccountView::from).toList();
+    }
+
+    /** One account with its devices, payments and the security events tied to it. */
+    @GetMapping("/accounts/{id}")
     @Transactional(readOnly = true)
-    public ResponseEntity<?> accounts(@RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
-        return ResponseEntity.ok(userRepository.findAllByOrderByCreatedAtDesc().stream().map(AccountView::from).toList());
+    public Map<String, Object> account(@PathVariable String id) {
+        User user = userRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Account not found"));
+        List<Device> devices = deviceRepository.findByUserIdOrderByCreatedAtDesc(id);
+        List<Long> deviceIds = devices.stream().map(Device::getId).toList();
+
+        // Events this user submitted, plus events about payments signed by their devices
+        Map<Long, SecurityEvent> events = new TreeMap<>(Comparator.reverseOrder());
+        eventRepository.findBySubmittedByUserIdOrderByCreatedAtDesc(id).forEach(e -> events.put(e.getId(), e));
+        if (!deviceIds.isEmpty()) {
+            eventRepository.findByPayerDeviceIdInOrderByCreatedAtDesc(deviceIds).forEach(e -> events.put(e.getId(), e));
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("account", AccountView.from(user));
+        body.put("devices", devices.stream().map(DeviceView::from).toList());
+        body.put("payments", paymentRepository.findByPayerUserIdOrReceiverUserIdOrderBySettledAtDesc(id, id).stream()
+                .map(PaymentView::from).toList());
+        body.put("securityEvents", events.values());
+        return body;
     }
 
     @PostMapping("/accounts/{id}/suspend")
-    public ResponseEntity<?> suspend(@PathVariable String id, @RequestHeader("X-Admin-Key") String key) {
-        return setStatus(id, key, UserStatus.SUSPENDED);
+    public Map<String, String> suspend(@PathVariable String id) {
+        return setStatus(id, UserStatus.SUSPENDED);
     }
 
     @PostMapping("/accounts/{id}/reactivate")
-    public ResponseEntity<?> reactivate(@PathVariable String id, @RequestHeader("X-Admin-Key") String key) {
-        return setStatus(id, key, UserStatus.ACTIVE);
+    public Map<String, String> reactivate(@PathVariable String id) {
+        return setStatus(id, UserStatus.ACTIVE);
     }
+
+    private Map<String, String> setStatus(String id, UserStatus status) {
+        User user = userRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Account not found"));
+        user.setStatus(status);
+        user.setUpdatedAt(Instant.now());
+        userRepository.save(user);
+        return Map.of("id", id, "status", status.name());
+    }
+
+    // ---- devices ----
 
     @GetMapping("/devices")
     @Transactional(readOnly = true)
-    public ResponseEntity<?> devices(@RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
-        return ResponseEntity.ok(deviceRepository.findAllByOrderByCreatedAtDesc().stream().map(DeviceView::from).toList());
+    public List<DeviceView> devices() {
+        return deviceRepository.findAllByOrderByCreatedAtDesc().stream().map(DeviceView::from).toList();
     }
 
-    /** Lift a fraud freeze after review (e.g. the double-spend was a genuine app bug). */
+    /**
+     * Freeze a device by hand, e.g. the owner reports the phone stolen. A frozen device
+     * cannot load money or get a new certificate. Payments it already signed still settle
+     * for their receivers (the bank guarantee).
+     */
+    @PostMapping("/devices/{id}/freeze")
+    @Transactional
+    public Map<String, String> freeze(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
+        Device d = deviceRepository.findByIdForUpdate(id).orElseThrow(() -> new IllegalArgumentException("Device not found"));
+        if (d.getStatus() != DeviceStatus.ACTIVE) throw new IllegalStateException("Only an active device can be frozen");
+        String reason = body == null ? null : body.get("reason");
+        d.setStatus(DeviceStatus.FROZEN);
+        d.setFrozenReason("Frozen by the bank: " + (reason == null || reason.isBlank() ? "no reason given" : reason.trim()));
+        d.setFrozenAt(Instant.now());
+        d.setUpdatedAt(Instant.now());
+        deviceRepository.save(d);
+        return Map.of("deviceId", String.valueOf(id), "status", "FROZEN");
+    }
+
+    /** Lift a freeze after review (e.g. the double-spend was a genuine app bug). */
     @PostMapping("/devices/{id}/unfreeze")
     @Transactional
-    public ResponseEntity<?> unfreeze(@PathVariable Long id, @RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
+    public Map<String, String> unfreeze(@PathVariable Long id) {
         Device d = deviceRepository.findByIdForUpdate(id).orElseThrow(() -> new IllegalArgumentException("Device not found"));
         if (d.getStatus() != DeviceStatus.FROZEN) throw new IllegalStateException("Device is not frozen");
         d.setStatus(DeviceStatus.ACTIVE);
@@ -97,43 +140,35 @@ public class AdminController {
         d.setFrozenAt(null);
         d.setUpdatedAt(Instant.now());
         deviceRepository.save(d);
-        return ResponseEntity.ok(Map.of("deviceId", String.valueOf(id), "status", "ACTIVE"));
+        return Map.of("deviceId", String.valueOf(id), "status", "ACTIVE");
     }
 
+    // ---- payments and the security log ----
+
     @GetMapping("/payments")
-    public ResponseEntity<?> payments(@RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
-        return ResponseEntity.ok(paymentRepository.findAllByOrderBySettledAtDesc().stream().map(PaymentView::from).toList());
+    public List<PaymentView> payments() {
+        return paymentRepository.findAllByOrderBySettledAtDesc().stream().map(PaymentView::from).toList();
     }
 
     @GetMapping("/payments/flagged")
-    public ResponseEntity<?> flagged(@RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
-        return ResponseEntity.ok(paymentRepository.findByFraudFlagNotOrderBySettledAtDesc(FraudFlag.NONE).stream()
-                .map(PaymentView::from).toList());
+    public List<PaymentView> flagged() {
+        return paymentRepository.findByFraudFlagNotOrderBySettledAtDesc(FraudFlag.NONE).stream()
+                .map(PaymentView::from).toList();
+    }
+
+    /** Everything recorded about one payment, including the raw signed token. */
+    @GetMapping("/payments/{paymentId}")
+    public PaymentDetail payment(@PathVariable String paymentId) {
+        return paymentRepository.findByPaymentId(paymentId).map(PaymentDetail::from)
+                .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
     }
 
     @GetMapping("/security-events")
-    public ResponseEntity<?> securityEvents(@RequestHeader("X-Admin-Key") String key) {
-        if (!checkKey(key)) return unauthorized();
-        return ResponseEntity.ok(eventRepository.findAllByOrderByCreatedAtDesc());
+    public List<SecurityEvent> securityEvents() {
+        return eventRepository.findAllByOrderByCreatedAtDesc();
     }
 
-    private ResponseEntity<?> setStatus(String id, String key, UserStatus status) {
-        if (!checkKey(key)) return unauthorized();
-        User user = userRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Account not found"));
-        user.setStatus(status);
-        userRepository.save(user);
-        return ResponseEntity.ok(Map.of("id", id, "status", status.name()));
-    }
-
-    private boolean checkKey(String provided) {
-        return adminApiKey.equals(provided);
-    }
-
-    private ResponseEntity<?> unauthorized() {
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Invalid admin key"));
-    }
+    // ---- response shapes ----
 
     public record AccountView(String id, String email, String displayName, BigDecimal balance, String status,
                               Instant createdAt) {
@@ -143,13 +178,14 @@ public class AdminController {
         }
     }
 
-    public record DeviceView(String deviceId, String userEmail, String displayName, String status,
-                             BigDecimal offlineReserved, long highestCounterSeen, String frozenReason,
-                             Instant certificateExpiresAt, Instant createdAt) {
+    public record DeviceView(String deviceId, String userId, String userEmail, String displayName, String label,
+                             String status, BigDecimal offlineReserved, long highestCounterSeen, String frozenReason,
+                             Instant frozenAt, Instant certificateExpiresAt, Instant createdAt) {
         static DeviceView from(Device d) {
-            return new DeviceView(String.valueOf(d.getId()), d.getUser().getEmail(), d.getUser().getDisplayName(),
-                    d.getStatus().name(), Money.toNaira(d.getReservedKobo()), d.getHighestCounterSeen(),
-                    d.getFrozenReason(), d.getCertificateExpiresAt(), d.getCreatedAt());
+            return new DeviceView(String.valueOf(d.getId()), d.getUser().getId(), d.getUser().getEmail(),
+                    d.getUser().getDisplayName(), d.getLabel(), d.getStatus().name(),
+                    Money.toNaira(d.getReservedKobo()), d.getHighestCounterSeen(), d.getFrozenReason(),
+                    d.getFrozenAt(), d.getCertificateExpiresAt(), d.getCreatedAt());
         }
     }
 
@@ -159,6 +195,22 @@ public class AdminController {
             return new PaymentView(p.getPaymentId(), p.getPayerName(), p.getReceiverName(),
                     Money.toNaira(p.getAmountKobo()), p.getCounter(), p.getFraudFlag().name(),
                     Money.toNaira(p.getRecoveredFromMainKobo()), p.getSignedAt(), p.getSettledAt());
+        }
+    }
+
+    public record PaymentDetail(String paymentId, String payer, String payerUserId, String payerDeviceId,
+                                String receiver, String receiverUserId, String receiverDeviceId, BigDecimal amount,
+                                long counter, String nonce, String certificateSerial, String fraudFlag,
+                                BigDecimal recoveredFromMain, String submittedByUserId, Instant signedAt,
+                                Instant settledAt, String rawToken) {
+        static PaymentDetail from(OfflinePayment p) {
+            // 64-bit IDs go out as strings: JavaScript numbers lose precision above 2^53
+            return new PaymentDetail(p.getPaymentId(), p.getPayerName(), p.getPayerUserId(),
+                    String.valueOf(p.getPayerDeviceId()), p.getReceiverName(), p.getReceiverUserId(),
+                    String.valueOf(p.getReceiverDeviceId()), Money.toNaira(p.getAmountKobo()), p.getCounter(),
+                    String.valueOf(p.getNonce()), String.valueOf(p.getCertificateSerial()), p.getFraudFlag().name(),
+                    Money.toNaira(p.getRecoveredFromMainKobo()), p.getSubmittedByUserId(), p.getSignedAt(),
+                    p.getSettledAt(), p.getRawToken());
         }
     }
 }
