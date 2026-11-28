@@ -2,6 +2,18 @@
 
 This file gives Claude Code the full context of the project, carried over from the planning conversation on claude.ai. Read it fully before changing anything.
 
+**Start of every session:** read `docs/PROGRESS.md` to see what is done and what comes next, and `docs/REPORT_ALIGNMENT.md` for what the written report (Chapter 3) says the code does. The two must stay in agreement.
+
+**Commands:**
+- `/status` shows where things stand.
+- `/next` picks up the next unticked task, builds it, tests it and opens a PR. Add a task id to choose one, for example `/next B2`.
+- `/evidence` runs the attack suite and benchmarks and writes the results for Chapter 4.
+
+**Report status (Nov 2026):**
+- Chapters 1 to 3 are drafted.
+- Chapter 3 already describes the five backend changes and the attack tests as done, so building them is what makes the report true.
+- Chapters 4 and 5 wait on the results this repo produces.
+
 ## What this project is
 
 - **Owner:** Ooreofeoluwa Popoola Kayode ("Marino"), final-year B.Tech. Information Technology student at Bells University of Technology, Ota, Nigeria.
