@@ -76,10 +76,6 @@ final class Bytes {
             this.buf = ByteBuffer.wrap(data);
         }
 
-        int position() {
-            return buf.position();
-        }
-
         int u8() {
             try {
                 return buf.get() & 0xFF;

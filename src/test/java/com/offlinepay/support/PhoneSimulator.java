@@ -32,10 +32,6 @@ public class PhoneSimulator {
         return keys.getPublic().getEncoded();
     }
 
-    public KeyPair keys() {
-        return keys;
-    }
-
     public String name() {
         return name;
     }

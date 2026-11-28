@@ -32,7 +32,7 @@ public class User {
     private BigDecimal balance = BigDecimal.ZERO;
 
     @Enumerated(EnumType.STRING)
-    private UserStatus status = UserStatus.PENDING_VERIFICATION;
+    private UserStatus status = UserStatus.ACTIVE;
 
     private Instant createdAt = Instant.now();
     private Instant updatedAt = Instant.now();

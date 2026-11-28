@@ -2,7 +2,6 @@ package com.offlinepay.auth;
 
 import com.offlinepay.model.OtpPurpose;
 import com.offlinepay.model.User;
-import com.offlinepay.model.UserStatus;
 import com.offlinepay.repository.UserRepository;
 import com.offlinepay.security.JwtService;
 import org.springframework.beans.factory.annotation.Value;
@@ -78,7 +77,6 @@ public class AuthController {
         user.setEmail(email);
         user.setDisplayName(displayName);
         user.setBvn(bvn);
-        user.setStatus(UserStatus.ACTIVE);
         user.setBalance(signupBonus);
         userRepository.save(user);
 
@@ -122,7 +120,6 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<?> logout(@RequestBody Map<String, String> body) {
-        // Previously this only validated the token; it now actually revokes the session
         sessionService.revoke(body.get("refreshToken"));
         return ResponseEntity.ok().build();
     }
