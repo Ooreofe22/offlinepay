@@ -69,6 +69,8 @@ The server refuses to start under the prod profile if either one is missing, too
    | `RESEND_FROM` | for example `Owo <onboarding@resend.dev>` |
 
    Don't set `PORT` (Railway sets it) or `SPRING_PROFILE` (the Dockerfile already sets `prod`).
+
+   Optional: `OFFLINE_LIMIT_UNVERIFIED`. It defaults to `0`, so a phone that can't prove its key is in secure hardware can only pay online. That includes emulators and, for now, iPhones (App Attest isn't verified yet). For a demo with those, set it to a small amount such as `5000`.
 3. In **Settings → Networking**, choose **Generate domain**. You get an address like `https://owo-backend-production.up.railway.app`.
 4. Wait for the deploy to turn green. The health check calls `/offline/bank-public-key`.
 5. Open `https://<your-domain>/portal/` and sign in with your `ADMIN_API_KEY`.

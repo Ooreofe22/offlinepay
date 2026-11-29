@@ -42,7 +42,7 @@ The byte formats, field sizes and verification order are specified in `docs/PROT
    - move money
 
    New checks are inserted *around* this order, never by reshuffling it.
-3. **Lock order** is users (sorted by id), then the payer's device. `OfflineWalletService` uses the same order, which is what prevents deadlocks.
+3. **Lock order** is users (sorted by id), then the payer's device, then (stolen-phone settlement only) its revocation row. `OfflineWalletService` and the release jobs use the same order, which is what prevents deadlocks. Read anything you'll later lock with a projection query, never by loading the entity first: a loaded entity is handed back stale by the locked read.
 4. **The receiver is always paid** for a payment that passed the offline checks. Fraud is recovered from the payer, and the payer's device is frozen. This is the bank guarantee the report argues for.
 5. **Every rejection is written to the security-event log** (`SecurityEvent`) with its reason. The log is the evidence for Chapter 4.
 6. Money moves from the reserve first; any shortfall comes from the payer's main balance.
@@ -54,17 +54,18 @@ The byte formats, field sizes and verification order are specified in `docs/PROT
   - Java code: auth (OTP via email, JWT, sessions), admin endpoints, offline wallet, devices, settlement, and the protocol classes.
   - Admin portal: plain HTML/CSS/JS in `src/main/resources/static/portal/`, served at `/portal/`, using the `/admin/*` API with the `X-Admin-Key` header (checked by `AdminKeyFilter`).
   - Deployment: Dockerfile + `railway.json` for Railway, Neon PostgreSQL via `DATABASE_URL`/`DATABASE_USERNAME`/`DATABASE_PASSWORD`. Steps in `docs/DEPLOYMENT.md`. The prod profile refuses to start with weak secrets (`ProductionSettingsCheck`).
-  - Tests: `ProtocolTest`, `ProtocolVectorsTest`, `SettlementIntegrationTest`, `AdminPortalTest`, `ApiBehaviourTest`, plus `TestAccounts` (creates users through the ledger) and `PhoneSimulator` for building fake devices, certificates and tokens.
+  - Tests: `AttackTest` (the 19 attacks), `SecurityChangesTest`, `UnclaimedPaymentsTest`, `ProtocolTest`, `ProtocolVectorsTest`, `SettlementIntegrationTest`, `AdminPortalTest`, `ApiBehaviourTest`, and `BenchmarkTest` (run with `-Dbenchmark=true`). Helpers: `TestAccounts` (creates users through the ledger), `PhoneSimulator`, `AttestationChains` (test-root attestation chains), `MutableClock` (moves the bank's clock forward), `TestBank` (issues certificates with any dates).
+  - A–D below are **done**: results in `docs/results/`, ERD in `docs/ERD.md`, sync/attestation API in `docs/PROTOCOL.md` section 7.
 - **Endpoints:**
   - `/auth/signup/*`, `/auth/login/*`, `/auth/refresh`, `/auth/logout`
   - `/offline/bank-public-key`
-  - `/offline/devices`
+  - `/offline/devices` (plus `/attestation-challenge` and `/{id}/freeze`)
   - `/offline/wallet` (plus `/load`, `/unload` and `/certificate`)
-  - `/offline/sync`, `/offline/payments`
-  - `/admin/*`: stats, accounts (list, detail with ledger statement, suspend, reactivate), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events, reconciliation, audit log
-- **Not built yet:** everything in "Work to do" below.
+  - `/offline/sync` (tokens, unconfirmed, revocation list), `/offline/payments`
+  - `/admin/*`: stats, accounts (list, detail with ledger statement, suspend, reactivate, clear-review), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events, reconciliation, audit log
+- **Not built yet:** the Flutter app (separate repo), iOS App Attest verification, and the admin portal's redesign (it doesn't show held money, reviews, reconciliation or the audit log yet).
 
-## Work to do
+## Work to do (A–D done; kept as the record of what was asked)
 
 ### A. Security test suite (do this first)
 

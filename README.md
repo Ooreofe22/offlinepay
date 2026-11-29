@@ -18,22 +18,28 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 
 ### Offline wallet
 - **Device registration**: each phone registers its public key; the private key never leaves the phone
-- **Load**: move money from the main balance into the offline wallet (capped at **₦20,000** by default)
+- **Hardware check**: Android key attestation proves where the key lives. The offline limit follows it: **₦20,000** for a secure chip (StrongBox), **₦10,000** for a TEE, none for a key in software or a rooted phone
+- **Load**: move money from the main balance into the offline wallet, up to the phone's limit
 - **Unload**: move unspent offline money back to the main balance
 - **Bank certificate**: issued on every load, signed with the bank's key, valid for **7 days**, and its limit equals the money actually reserved
 - **Renew certificate** without reloading
 - One active phone per user; a new phone can only be registered once the old phone's wallet is empty
+- **Freeze a lost phone**: the owner (`POST /offline/devices/{id}/freeze`) or the bank freezes it, and its certificates are revoked
 
 ### Offline payments (the protocol)
 - **Two-scan QR handshake**: receiver shows a request QR, payer scans it, signs, and shows a payment QR
 - **ECDSA P-256 signatures** (SHA256withECDSA), the same algorithm Android Keystore runs in secure hardware
-- Compact binary format: payment QR is **317 bytes / 423 characters**, far below one QR code's capacity
-- `OfflineVerifier`: the exact checks the receiver's phone runs with no internet, ready to port to Kotlin
+- Compact binary format: payment QR is about **310 bytes / 410 characters**, a third of the largest QR code even at the highest error correction
+- `OfflineVerifier`: the exact checks the receiver's phone runs with no internet, including the revocation list, ready to port to the app
 
 ### Settlement and fraud detection
-- `POST /offline/sync`: phones upload payments they made or received; each one settles independently
+- `POST /offline/sync`: phones upload payments they made or received; each one settles independently. Every sync returns the **revocation list**
 - **Idempotent**: payer and receiver can both upload the same payment and it settles exactly once
-- **13 ordered checks** on every payment (see below)
+- **Ordered checks** on every payment (see below), including a **settlement deadline** on the bank's clock: 24 hours after the certificate expires
+- **Unconfirmed payments**: a payer can upload payments the seller never confirmed; they're **held** for the seller to claim until the deadline, then **released** back to the payer
+- **Held money**: credits from flagged payments are held for **48 hours**; an account paid by two or more frozen phones is put under review
+- **Stolen phones**: a payment signed after the owner reported the theft is refused if the seller's phone already had the revocation list; otherwise the seller is paid and the bank refunds the owner, capped at the offline balance
+- **Request limits**: 20 syncs per user and 30 login-code requests per IP address each minute (429 over that)
 - **Double-spend detection**: two different payments with the same counter
 - **Overspend detection**: paying out more than the bank reserved
 - **Bank guarantee**: an honest receiver is always paid; the bank recovers the shortfall from the cheater (offline reserve first, then main balance) and **freezes their device**
@@ -60,10 +66,13 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 - `ProtocolTest`: 13 tests of the offline protocol with no server: valid payment, tampering, forged certificate, raised limit, replay, interception, expiry, over-limit, stolen certificate, counters, garbage input, Android key format, QR size. **All 13 pass.**
 - `SettlementIntegrationTest`: 11 end-to-end tests against a real database: loading, settle-once, tampering, forgery, garbage input, stranger submission, **double-spend**, **overspend**, wallet limit, unload, phone replacement
 - `SettlementIntegrationTest` also checks that the books still balance after payments, unloads and fraud recovery
+- `AttackTest`: the **19 attacks** of `docs/SECURITY_TEST_PLAN.md`, one test each. Before the five security changes 14 were defended; after them **18 of 19** are, and the last one needs real phones. Results: `docs/results/attack-results-before.md` and `attack-results-after.md`
+- `SecurityChangesTest` (12) and `UnclaimedPaymentsTest` (5): the security changes and held payments in depth, with a test clock that moves time forward
+- `BenchmarkTest`: signing, verification and settlement throughput, run on request (`mvn test -Dtest=BenchmarkTest -Dbenchmark=true`); results in `docs/results/benchmark-results.md`
 - `AdminPortalTest`: 8 tests of the admin API and portal: the admin key check, account detail, freeze and unfreeze with the audit log, reconciliation, and that the portal is served
 - `ApiBehaviourTest`: 5 tests through HTTP: retried loads with an `Idempotency-Key`, error codes, and the one-time-code attempt limit
 - `ProtocolVectorsTest`: checks the protocol against the fixed test vectors in `docs/test-vectors/protocol-v1.json`, which the Flutter app must pass too
-- All 42 pass with `mvn test`, and GitHub Actions runs them on every push (`.github/workflows/ci.yml`).
+- 78 tests pass with `mvn test`; 2 are skipped on purpose (attack 13, which needs real phones, and the benchmark), and GitHub Actions runs them on every push (`.github/workflows/ci.yml`).
 - `PhoneSimulator`: a test helper that behaves like a phone, including an attack mode that reuses counters
 
 ---
@@ -82,11 +91,15 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 | Pay more than the certificate allows | ✅ `OVER_CERTIFICATE_LIMIT` | ✅ `OVER_CERTIFICATE_LIMIT` |
 | **Double-spend** (same money to two people offline) | ❌ impossible to detect offline | ✅ `DOUBLE_SPEND`, receiver paid, payer frozen |
 | **Overspend** (spend more than reserved) | ❌ impossible to detect offline | ✅ `OVERSPEND`, receiver paid, payer frozen |
-| Stolen phone | PIN/fingerprint before every payment (app side) | Admin can suspend the account (blocks new loads) |
+| Pay after the phone was frozen | ✅ `CERTIFICATE_REVOKED`, from the revocation list | ✅ `CERTIFICATE_REVOKED` if the seller had the list; otherwise paid and the owner refunded |
+| Backdate a payment after the certificate expired | Seller's trusted clock (app side) | ✅ `SETTLEMENT_DEADLINE_PASSED` / `TIMESTAMP_BEFORE_CERTIFICATE` |
+| Accomplice spends money from a cheat at once | ❌ | ✅ flagged money held 48 hours |
+| Flood the server | | ✅ 429 after the per-minute limit |
+| Stolen phone | PIN/fingerprint before every payment (app side) | Owner or bank freezes it; certificates revoked |
 
 Double-spending can never be prevented offline, only **detected and punished** after sync. This is the honest limit of every offline payment system. The design keeps the risk **bounded**: each payment is capped by the certificate limit (≤ ₦20,000), certificates expire after 7 days, and a cheater is frozen as soon as either victim syncs.
 
-### The 13 settlement checks, in order
+### The settlement checks, in order
 
 1. Token parses → else `MALFORMED_TOKEN`
 2. Certificate signed by the bank → else `FORGED_CERTIFICATE`
@@ -95,12 +108,15 @@ Double-spending can never be prevented offline, only **detected and punished** a
 5. Payer and receiver devices exist → else `UNKNOWN_DEVICE`
 6. Certificate key matches the registered device key → else `KEY_MISMATCH`
 7. Certificate was valid when the payment was signed → else `CERTIFICATE_EXPIRED`
+   - 7a. Not dated before the certificate was issued → else `TIMESTAMP_BEFORE_CERTIFICATE`
+   - 7b. Received within 24 hours after the certificate expired, on the bank's clock → else `SETTLEMENT_DEADLINE_PASSED`
 8. Amount within the certificate's limit → else `OVER_CERTIFICATE_LIMIT`
+   - 8a. Not from a revoked certificate the receiver already knew about → else `CERTIFICATE_REVOKED`
 9. Submitter is the payer or the receiver → else `NOT_A_PARTY`
-10. Already settled? → `ALREADY_SETTLED` (harmless)
+10. Already settled? → `ALREADY_SETTLED` (harmless). On hold? → the receiver claims it
 11. Counter already used by a different payment? → `DOUBLE_SPEND`
 12. Reserve too small? → `OVERSPEND`
-13. Otherwise → `SETTLED`
+13. Otherwise → `SETTLED` (or `ON_HOLD` for a payer's unconfirmed upload)
 
 ---
 
@@ -136,7 +152,11 @@ Copy `.env.example` and set values as environment variables (IntelliJ: Run → E
 | `JWT_SECRET` | dev-only value | **Required in prod**, at least 32 characters |
 | `ADMIN_API_KEY` | `changeme-admin-key` | Admin portal key. **Required in prod**, at least 24 characters |
 | `WALLET_SIGNUP_BONUS` | `50000` | Test naira for each new user |
-| `OFFLINE_WALLET_LIMIT` | `20000` | Max naira in an offline wallet |
+| `OFFLINE_LIMIT_STRONGBOX` | `20000` | Offline limit (naira) for a key in a secure chip |
+| `OFFLINE_LIMIT_TEE` | `10000` | Offline limit for a key in a TEE |
+| `OFFLINE_LIMIT_UNVERIFIED` | `0` (dev: `20000`) | Offline limit with no attestation: emulators, and iPhones for now |
+| `RATELIMIT_SYNC_PER_MINUTE` | `20` | Syncs per user per minute |
+| `RATELIMIT_AUTH_PER_MINUTE` | `30` | Login-code and refresh requests per IP address per minute |
 | `OFFLINE_CERT_VALIDITY_DAYS` | `7` | Certificate lifetime |
 | `OFFLINE_BANK_PRIVATE_KEY` / `OFFLINE_BANK_PUBLIC_KEY` | empty | Optional fixed bank key; otherwise generated once and stored in the database |
 | `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | | PostgreSQL such as Neon (prod profile). The URL is the JDBC form, see `docs/DEPLOYMENT.md` |
@@ -162,13 +182,15 @@ All amounts are in **naira** in JSON; inside QR tokens they are in **kobo**. End
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/offline/bank-public-key` | | Bank key (`publicKeyRaw`, `publicKeyX509`), baked into the app |
-| POST | `/offline/devices` | `{publicKey, label}` | `deviceId`. `publicKey` is standard base64 of the X.509 or raw 65-byte key |
-| GET | `/offline/wallet` | | Main balance, offline reserve, limit, device status, certificate expiry |
+| GET | `/offline/devices/attestation-challenge` | | `{challenge}` to put into the key's attestation (valid 10 minutes) |
+| POST | `/offline/devices` | `{publicKey, label, attestation?: {platform, certificateChain}}` | `deviceId`, `hardwareLevel`, `walletLimit`. `publicKey` is standard base64 of the X.509 or raw 65-byte key |
+| POST | `/offline/devices/{deviceId}/freeze` | | Freezes your own lost phone and revokes its certificates (403 for someone else's) |
+| GET | `/offline/wallet` | | Main balance, held balance, offline reserve, limit, hardware level, device status, certificate expiry |
 | POST | `/offline/wallet/load` | `{amount}` + `Idempotency-Key` header | Same as above **plus a new `certificate`** (store it on the phone) |
 | POST | `/offline/wallet/unload` | `{amount}` + `Idempotency-Key` header | Same, with a new certificate if money remains |
 | POST | `/offline/wallet/certificate` | | Renewed certificate |
-| POST | `/offline/sync` | `{tokens: ["<payment QR text>", ...]}` | Per-token result: `SETTLED`, `ALREADY_SETTLED` or `REJECTED` with a reason and fraud flag |
-| GET | `/offline/payments` | | Your settled payments, sent and received |
+| POST | `/offline/sync` | `{tokens: [...], unconfirmed: [...]}` (either may be empty) | Per-token results (`SETTLED`, `ALREADY_SETTLED`, `ON_HOLD` or `REJECTED` with a reason and fraud flag), `releasedToYou`, and `revokedCertificates` to store on the phone. See `docs/PROTOCOL.md` section 7 |
+| GET | `/offline/payments` | | Your payments, sent and received, with their status |
 
 ### Admin (header `X-Admin-Key`)
 | Method | Path | Body | Returns |
@@ -179,9 +201,10 @@ All amounts are in **naira** in JSON; inside QR tokens they are in **kobo**. End
 | POST | `/admin/accounts/{id}/suspend` | | Blocks new loads and phone registrations |
 | POST | `/admin/accounts/{id}/reactivate` | | |
 | GET | `/admin/devices` | | All devices |
-| POST | `/admin/devices/{id}/freeze` | `{reason?}` | Freezes an active device |
+| POST | `/admin/accounts/{id}/clear-review` | | Ends a review, so the account's held money can be released |
+| POST | `/admin/devices/{id}/freeze` | `{reason?, reportedStolen?}` | Freezes an active device and revokes its certificates; `reportedStolen` applies the owner-refund rule |
 | POST | `/admin/devices/{id}/unfreeze` | | Lifts a freeze after review |
-| GET | `/admin/payments` | | All settled payments |
+| GET | `/admin/payments` | | All payments, newest first, with their status |
 | GET | `/admin/payments/flagged` | | Double-spends and overspends only |
 | GET | `/admin/payments/{paymentId}` | | Every recorded field of one payment, including the raw token |
 | GET | `/admin/security-events` | | The security event log |
@@ -209,9 +232,13 @@ Every error response is `{"code": "...", "message": "..."}`. The app should swit
 | `ACCOUNT_NOT_ACTIVE` | 409 | Account suspended by the bank |
 | `NO_DEVICE`, `DEVICE_FROZEN`, `WALLET_NOT_EMPTY` | 409 | Phone registration and status |
 | `WALLET_LIMIT_EXCEEDED`, `INSUFFICIENT_BALANCE`, `OFFLINE_BALANCE_TOO_LOW`, `OFFLINE_WALLET_EMPTY` | 409 | Load, unload and certificate renewal |
+| `INVALID_ATTESTATION` | 400 | The key attestation chain failed a check |
+| `FORBIDDEN` | 403 | Not yours, e.g. freezing someone else's phone |
+| `DEVICE_NOT_TRUSTED` | 409 | This phone's key isn't in secure hardware, so it can't hold an offline wallet |
 | `IDEMPOTENCY_KEY_REUSED` | 422 | Same `Idempotency-Key`, different request |
+| `RATE_LIMITED` | 429 | Too many requests; wait for the seconds in the `Retry-After` header |
 
-Settlement rejections are not errors: `/offline/sync` returns 200 with a result per token (see the 13 checks above).
+Settlement rejections are not errors: `/offline/sync` returns 200 with a result per token (see the checks above).
 
 ### Quick try with curl
 
@@ -243,15 +270,20 @@ src/main/java/com/offlinepay/
 ├── exception/       ErrorCode list and the {code, message} error responses
 ├── ledger/          Double-entry ledger: the only code that changes balances
 ├── idempotency/     Idempotency-Key handling for load and unload
+├── ratelimit/       Per-user and per-IP request limits (Bucket4j)
 └── offline/
     ├── crypto/      EcKeys: P-256 keys, signing, key formats
     ├── protocol/    PayerCertificate, PaymentRequest, PaymentToken, OfflineVerifier  ← port these to Android
-    ├── model/       Device, OfflinePayment, SecurityEvent, BankKey
+    ├── model/       Device, OfflinePayment, SecurityEvent, BankKey, IssuedCertificate, Revocation, RevokedCertificate
     ├── repository/  Database access
-    ├── service/     BankKeyService, OfflineWalletService, SettlementService
+    ├── service/     SettlementService, OfflineWalletService, SyncService, RevocationService,
+    │                AttestationService, ReleaseService (scheduled jobs), BankKeyService
     └── web/         OfflineController
 src/main/resources/static/portal/   Admin portal (HTML, CSS, JS)
-src/main/resources/db/migration/    Database schema as Flyway migrations (V1__initial_schema.sql, ...)
+src/main/resources/db/migration/    Database schema as Flyway migrations (V1, V2)
+src/main/resources/attestation/     Google's Android key attestation root certificates
+docs/ERD.md          Entity relationship diagram and every table's definition
+docs/results/        Attack test results (before and after) and benchmark results
 docs/test-vectors/   Fixed protocol test vectors shared with the Flutter app
 docs/PROTOCOL.md     Exact byte layouts of every QR message
 docs/ANDROID.md      How to build the phone app against this backend
@@ -268,7 +300,10 @@ The `offline/protocol` and `offline/crypto` packages use **only the Java standar
 - **Mock bank only**: no real money moves. A real launch needs a CBN licence or a partnership with a licensed bank or fintech.
 - **Bank key in the database**: a real bank would keep it in a hardware security module (HSM).
 - **Test money comes from a bank funding account** in the ledger, which therefore goes negative; a real bank would fund accounts from real deposits.
-- **Admin authentication** is one shared key (checked in constant time, and the server refuses weak keys in prod): fine for a demo. A real bank would give each staff member their own login and keep an audit trail of admin actions.
+- **Admin authentication** is one shared key (checked in constant time, and the server refuses weak keys in prod): fine for a demo. A real bank would give each staff member their own login.
+- **Key attestation** checks the chain, the key, a fresh challenge and the security level, but not Google's attestation revocation list or certificate dates. **iPhones** register as unverified: App Attest is not verified yet.
+- **Request limits** are kept in the server's memory, which is right for one instance; several instances would share them through Redis.
+- **The payer's clock** decides whether a stolen-phone payment counts as before or after the report; a tampered app could backdate within the certificate's week. A seller whose phone has the revocation list refuses the certificate whatever its date.
 - **Unload trusts the phone** to have synced its payments first; if it lied, the next sync catches it as an overspend and recovers the money.
 - **Double-spend can only be detected, not prevented**, offline (see the threat model).
 
