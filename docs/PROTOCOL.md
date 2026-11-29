@@ -77,3 +77,20 @@ All pass → show "Payment verified", store the token as *pending sync*, and nev
 - **Increment and save the counter before showing the QR.** Never reuse a counter, even if the payment is cancelled; the server treats a reused counter as a double-spend.
 - Track the local offline balance: reserved amount minus unsynced payments sent. Refuse to sign when it would go below zero.
 - Keep every signed token until the server confirms it was settled.
+
+## 6. Test vectors
+
+`docs/test-vectors/protocol-v1.json` holds one fixed certificate, request and token, plus a tampered copy of the token. Each has its fields, its exact bytes in hex, its base64url QR text, and the expected offline verification result.
+
+Any implementation, the Flutter app included, must:
+
+1. rebuild the certificate's signed bytes, the request's bytes and the token's header bytes from the fields, and get exactly the hex in the file;
+2. decode each base64url string back into the same fields;
+3. verify the bank's and the payer's signatures with the public keys in the file (ECDSA signatures are randomised, so implementations verify these signatures rather than reproduce them);
+4. compute the same `paymentId`;
+5. get `VALID` for the token and `BAD_PAYER_SIGNATURE` for the tampered token.
+
+The vectors deliberately include a negative nonce and device IDs above 2^53, which catch the two most likely porting bugs: unsigned or 32-bit integers, and JavaScript-style number rounding. `ProtocolVectorsTest` runs these checks on the server. The keys in the file are for testing only.
+
+If the byte format ever changes, it gets a new version number and a new vector file. `protocol-v1.json` never changes.
+
