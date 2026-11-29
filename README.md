@@ -39,6 +39,13 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 - **Bank guarantee**: an honest receiver is always paid; the bank recovers the shortfall from the cheater (offline reserve first, then main balance) and **freezes their device**
 - Row-level locking in a fixed order, so simultaneous syncs never double-credit or deadlock
 
+### Money and the books
+- **Every amount is stored in kobo** as a whole number; JSON shows naira
+- **Double-entry ledger**: every money movement (signup bonus, load, unload, settled payment, fraud recovery) is recorded as entries that add up to zero. Only `LedgerService` changes a balance, and it writes the entries in the same transaction
+- **Reconciliation**: `GET /admin/reconciliation` checks that every stored balance equals the sum of its ledger entries and that every transaction adds up to zero
+- **Safe retries**: load and unload accept an `Idempotency-Key` header, so a request retried after a dropped connection moves money once
+- **Stable error codes**: every error is `{code, message}`, and the app switches on `code` (see [Error codes](#error-codes))
+
 ### Admin portal and audit trail
 - **Admin portal** at `/portal/` (opening the server's address goes there). It refreshes every 3 s and is built to be projected during the defence:
   - **Overview:** a live summary of money settled, bad tokens rejected and fraud caught, the latest payments and security events, and a count for each settlement check
@@ -52,8 +59,11 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 ### Tests
 - `ProtocolTest`: 13 tests of the offline protocol with no server: valid payment, tampering, forged certificate, raised limit, replay, interception, expiry, over-limit, stolen certificate, counters, garbage input, Android key format, QR size. **All 13 pass.**
 - `SettlementIntegrationTest`: 11 end-to-end tests against a real database: loading, settle-once, tampering, forgery, garbage input, stranger submission, **double-spend**, **overspend**, wallet limit, unload, phone replacement
-- `AdminPortalTest`: 7 tests of the admin API and portal: the admin key check, account detail, freeze and unfreeze, and that the portal is served
-- All 31 pass with `mvn test`.
+- `SettlementIntegrationTest` also checks that the books still balance after payments, unloads and fraud recovery
+- `AdminPortalTest`: 8 tests of the admin API and portal: the admin key check, account detail, freeze and unfreeze with the audit log, reconciliation, and that the portal is served
+- `ApiBehaviourTest`: 5 tests through HTTP: retried loads with an `Idempotency-Key`, error codes, and the one-time-code attempt limit
+- `ProtocolVectorsTest`: checks the protocol against the fixed test vectors in `docs/test-vectors/protocol-v1.json`, which the Flutter app must pass too
+- All 42 pass with `mvn test`, and GitHub Actions runs them on every push (`.github/workflows/ci.yml`).
 - `PhoneSimulator`: a test helper that behaves like a phone, including an attack mode that reuses counters
 
 ---
@@ -154,8 +164,8 @@ All amounts are in **naira** in JSON; inside QR tokens they are in **kobo**. End
 | GET | `/offline/bank-public-key` | | Bank key (`publicKeyRaw`, `publicKeyX509`), baked into the app |
 | POST | `/offline/devices` | `{publicKey, label}` | `deviceId`. `publicKey` is standard base64 of the X.509 or raw 65-byte key |
 | GET | `/offline/wallet` | | Main balance, offline reserve, limit, device status, certificate expiry |
-| POST | `/offline/wallet/load` | `{amount}` | Same as above **plus a new `certificate`** (store it on the phone) |
-| POST | `/offline/wallet/unload` | `{amount}` | Same, with a new certificate if money remains |
+| POST | `/offline/wallet/load` | `{amount}` + `Idempotency-Key` header | Same as above **plus a new `certificate`** (store it on the phone) |
+| POST | `/offline/wallet/unload` | `{amount}` + `Idempotency-Key` header | Same, with a new certificate if money remains |
 | POST | `/offline/wallet/certificate` | | Renewed certificate |
 | POST | `/offline/sync` | `{tokens: ["<payment QR text>", ...]}` | Per-token result: `SETTLED`, `ALREADY_SETTLED` or `REJECTED` with a reason and fraud flag |
 | GET | `/offline/payments` | | Your settled payments, sent and received |
@@ -175,6 +185,33 @@ All amounts are in **naira** in JSON; inside QR tokens they are in **kobo**. End
 | GET | `/admin/payments/flagged` | | Double-spends and overspends only |
 | GET | `/admin/payments/{paymentId}` | | Every recorded field of one payment, including the raw token |
 | GET | `/admin/security-events` | | The security event log |
+| GET | `/admin/reconciliation` | | `{balanced, problems[]}`: checks every balance against the ledger |
+| GET | `/admin/audit-log` | | Every change made from the admin portal, newest first |
+
+The account detail also includes the account's ledger `statement`.
+
+### Retrying load and unload safely
+
+Send a fresh random `Idempotency-Key` header (a UUID works) with each load or unload. If the connection drops and you don't know whether it went through, retry with the **same** key: the server returns the first answer instead of moving the money twice. Using the same key for a different amount returns `IDEMPOTENCY_KEY_REUSED`. Keys are remembered for 24 hours.
+
+### Error codes
+
+Every error response is `{"code": "...", "message": "..."}`. The app should switch on `code`; `message` is for showing to people and may change. The full list is in `ErrorCode.java`; the ones the app will meet most:
+
+| Code | HTTP | When |
+|---|---|---|
+| `INVALID_EMAIL`, `INVALID_DISPLAY_NAME`, `INVALID_BVN`, `INVALID_AMOUNT`, `INVALID_PUBLIC_KEY`, `INVALID_REQUEST` | 400 | The request itself is wrong |
+| `INVALID_CODE` | 401 | Wrong one-time code (counts towards 5 attempts) |
+| `UNAUTHORIZED`, `SESSION_INVALID` | 401 | Access token expired or refresh token invalid: log in again |
+| `ACCOUNT_NOT_FOUND` | 404 | No account for this email |
+| `EMAIL_ALREADY_REGISTERED` | 409 | Sign-up with an existing email |
+| `CODE_REQUESTED_TOO_SOON`, `NO_ACTIVE_CODE`, `CODE_EXPIRED`, `TOO_MANY_ATTEMPTS` | 409 | One-time code problems: request a new code |
+| `ACCOUNT_NOT_ACTIVE` | 409 | Account suspended by the bank |
+| `NO_DEVICE`, `DEVICE_FROZEN`, `WALLET_NOT_EMPTY` | 409 | Phone registration and status |
+| `WALLET_LIMIT_EXCEEDED`, `INSUFFICIENT_BALANCE`, `OFFLINE_BALANCE_TOO_LOW`, `OFFLINE_WALLET_EMPTY` | 409 | Load, unload and certificate renewal |
+| `IDEMPOTENCY_KEY_REUSED` | 422 | Same `Idempotency-Key`, different request |
+
+Settlement rejections are not errors: `/offline/sync` returns 200 with a result per token (see the 13 checks above).
 
 ### Quick try with curl
 
@@ -203,7 +240,9 @@ src/main/java/com/offlinepay/
 ├── config/          Spring Security, portal routes, production settings check
 ├── model/           User, sessions, OTP codes
 ├── admin/           Admin API and its X-Admin-Key filter
-├── exception/       Consistent JSON error responses
+├── exception/       ErrorCode list and the {code, message} error responses
+├── ledger/          Double-entry ledger: the only code that changes balances
+├── idempotency/     Idempotency-Key handling for load and unload
 └── offline/
     ├── crypto/      EcKeys: P-256 keys, signing, key formats
     ├── protocol/    PayerCertificate, PaymentRequest, PaymentToken, OfflineVerifier  ← port these to Android
@@ -212,6 +251,8 @@ src/main/java/com/offlinepay/
     ├── service/     BankKeyService, OfflineWalletService, SettlementService
     └── web/         OfflineController
 src/main/resources/static/portal/   Admin portal (HTML, CSS, JS)
+src/main/resources/db/migration/    Database schema as Flyway migrations (V1__initial_schema.sql, ...)
+docs/test-vectors/   Fixed protocol test vectors shared with the Flutter app
 docs/PROTOCOL.md     Exact byte layouts of every QR message
 docs/ANDROID.md      How to build the phone app against this backend
 docs/DEPLOYMENT.md   Putting it online: Neon database + Railway
@@ -226,6 +267,7 @@ The `offline/protocol` and `offline/crypto` packages use **only the Java standar
 
 - **Mock bank only**: no real money moves. A real launch needs a CBN licence or a partnership with a licensed bank or fintech.
 - **Bank key in the database**: a real bank would keep it in a hardware security module (HSM).
+- **Test money comes from a bank funding account** in the ledger, which therefore goes negative; a real bank would fund accounts from real deposits.
 - **Admin authentication** is one shared key (checked in constant time, and the server refuses weak keys in prod): fine for a demo. A real bank would give each staff member their own login and keep an audit trail of admin actions.
 - **Unload trusts the phone** to have synced its payments first; if it lied, the next sync catches it as an overspend and recovers the money.
 - **Double-spend can only be detected, not prevented**, offline (see the threat model).

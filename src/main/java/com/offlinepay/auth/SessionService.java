@@ -1,5 +1,7 @@
 package com.offlinepay.auth;
 
+import com.offlinepay.exception.ApiException;
+import com.offlinepay.exception.ErrorCode;
 import com.offlinepay.model.User;
 import com.offlinepay.model.UserSession;
 import com.offlinepay.repository.UserSessionRepository;
@@ -40,12 +42,15 @@ public class SessionService {
     }
 
     public UserSession validateRefreshToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new ApiException(ErrorCode.SESSION_INVALID, "refreshToken is required");
+        }
         String hash = DigestUtils.sha256Hex(refreshToken);
         UserSession session = sessionRepository.findByRefreshTokenHash(hash)
-                .orElseThrow(() -> new IllegalStateException("Invalid session"));
+                .orElseThrow(() -> new ApiException(ErrorCode.SESSION_INVALID, "Invalid session - log in again"));
 
         if (session.isRevoked() || Instant.now().isAfter(session.getExpiresAt())) {
-            throw new IllegalStateException("Session expired or revoked");
+            throw new ApiException(ErrorCode.SESSION_INVALID, "Session expired or revoked - log in again");
         }
         return session;
     }

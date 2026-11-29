@@ -38,7 +38,7 @@ Cloud Run instructions are at the end if you need Google Cloud for another reaso
 
    The URL starts with `jdbc:`, has no `user:password@` part, and keeps `?sslmode=require`. If Neon adds `&channel_binding=require`, leave that part out.
 
-The tables are created automatically on first start (`spring.jpa.hibernate.ddl-auto=update`). The bank's signing key is also generated on first start and stored in the `bank_keys` table, so it survives redeploys.
+The tables are created on first start by Flyway, from `src/main/resources/db/migration`. Each later schema change is a new migration file that Flyway applies on the next deploy. The bank's signing key is also generated on first start and stored in the `bank_keys` table, so it survives redeploys.
 
 ## 2. Make the secrets
 

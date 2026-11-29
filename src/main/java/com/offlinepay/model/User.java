@@ -5,7 +5,6 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.NoArgsConstructor;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -28,8 +27,9 @@ public class User {
 
     private String bvn; // optional, 11 digits, format-checked only
 
-    @Column(nullable = false, precision = 19, scale = 2)
-    private BigDecimal balance = BigDecimal.ZERO;
+    /** Main (online) balance in kobo. Only LedgerService changes it. May go negative after fraud recovery. */
+    @Column(nullable = false)
+    private long balanceKobo = 0;
 
     @Enumerated(EnumType.STRING)
     private UserStatus status = UserStatus.ACTIVE;

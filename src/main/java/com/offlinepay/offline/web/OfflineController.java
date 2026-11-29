@@ -1,5 +1,8 @@
 package com.offlinepay.offline.web;
 
+import com.offlinepay.exception.ApiException;
+import com.offlinepay.exception.ErrorCode;
+import com.offlinepay.idempotency.IdempotencyService;
 import com.offlinepay.model.User;
 import com.offlinepay.offline.model.Device;
 import com.offlinepay.offline.model.OfflinePayment;
@@ -29,13 +32,16 @@ public class OfflineController {
     private final SettlementService settlementService;
     private final BankKeyService bankKeyService;
     private final UserRepository userRepository;
+    private final IdempotencyService idempotency;
 
     public OfflineController(OfflineWalletService walletService, SettlementService settlementService,
-                             BankKeyService bankKeyService, UserRepository userRepository) {
+                             BankKeyService bankKeyService, UserRepository userRepository,
+                             IdempotencyService idempotency) {
         this.walletService = walletService;
         this.settlementService = settlementService;
         this.bankKeyService = bankKeyService;
         this.userRepository = userRepository;
+        this.idempotency = idempotency;
     }
 
     /** Public: the key every phone needs to check certificates offline. Ship it inside the app. */
@@ -54,7 +60,7 @@ public class OfflineController {
         try {
             key = Base64.getDecoder().decode(request.publicKey());
         } catch (IllegalArgumentException | NullPointerException e) {
-            throw new IllegalArgumentException("publicKey must be standard base64");
+            throw new ApiException(ErrorCode.INVALID_PUBLIC_KEY, "publicKey must be standard base64");
         }
         Device device = walletService.registerDevice(userId(auth), key, request.label());
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
@@ -69,19 +75,36 @@ public class OfflineController {
         String id = userId(auth);
         User user = userRepository.findById(id).orElseThrow();
         Device device = walletService.currentDevice(id);
-        return WalletView.of(user.getBalance(), device, null, walletService.walletLimitKobo());
+        return WalletView.of(user.getBalanceKobo(), device, null, walletService.walletLimitKobo());
     }
 
+    /**
+     * Send a fresh Idempotency-Key (e.g. a UUID) with every load and unload, and the SAME key
+     * when retrying after a network error. A retry then returns the first answer instead of
+     * moving the money twice.
+     */
     @PostMapping("/wallet/load")
-    public WalletView load(@RequestBody AmountRequest request, Authentication auth) {
-        var result = walletService.load(userId(auth), request.amount());
-        return WalletView.of(result.mainBalance(), result.device(), result.certificate(), walletService.walletLimitKobo());
+    public WalletView load(@RequestBody AmountRequest request, Authentication auth,
+                           @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        String id = userId(auth);
+        return idempotency.run(id, idempotencyKey, "wallet.load", fingerprint(request), WalletView.class, () -> {
+            var result = walletService.load(id, request.amount());
+            return WalletView.of(result.mainBalanceKobo(), result.device(), result.certificate(), walletService.walletLimitKobo());
+        });
     }
 
     @PostMapping("/wallet/unload")
-    public WalletView unload(@RequestBody AmountRequest request, Authentication auth) {
-        var result = walletService.unload(userId(auth), request.amount());
-        return WalletView.of(result.mainBalance(), result.device(), result.certificate(), walletService.walletLimitKobo());
+    public WalletView unload(@RequestBody AmountRequest request, Authentication auth,
+                             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        String id = userId(auth);
+        return idempotency.run(id, idempotencyKey, "wallet.unload", fingerprint(request), WalletView.class, () -> {
+            var result = walletService.unload(id, request.amount());
+            return WalletView.of(result.mainBalanceKobo(), result.device(), result.certificate(), walletService.walletLimitKobo());
+        });
+    }
+
+    private static String fingerprint(AmountRequest request) {
+        return "amount=" + (request.amount() == null ? "null" : request.amount().stripTrailingZeros().toPlainString());
     }
 
     @PostMapping("/wallet/certificate")
@@ -100,10 +123,10 @@ public class OfflineController {
     @PostMapping("/sync")
     public ResponseEntity<?> sync(@RequestBody SyncRequest request, Authentication auth) {
         if (request.tokens() == null || request.tokens().isEmpty()) {
-            throw new IllegalArgumentException("tokens must not be empty");
+            throw new ApiException(ErrorCode.INVALID_REQUEST, "tokens must not be empty");
         }
         if (request.tokens().size() > MAX_TOKENS_PER_SYNC) {
-            throw new IllegalArgumentException("At most " + MAX_TOKENS_PER_SYNC + " tokens per sync");
+            throw new ApiException(ErrorCode.INVALID_REQUEST, "At most " + MAX_TOKENS_PER_SYNC + " tokens per sync");
         }
         String id = userId(auth);
         List<SettlementResult> results = new ArrayList<>();
@@ -145,8 +168,8 @@ public class OfflineController {
     public record WalletView(BigDecimal mainBalance, String deviceId, String deviceStatus, String frozenReason,
                              BigDecimal offlineReserved, BigDecimal offlineLimit, String certificate,
                              String certificateExpiresAt) {
-        static WalletView of(BigDecimal main, Device d, PayerCertificate cert, long limitKobo) {
-            return new WalletView(main, String.valueOf(d.getId()), d.getStatus().name(), d.getFrozenReason(),
+        static WalletView of(long mainKobo, Device d, PayerCertificate cert, long limitKobo) {
+            return new WalletView(Money.toNaira(mainKobo), String.valueOf(d.getId()), d.getStatus().name(), d.getFrozenReason(),
                     Money.toNaira(d.getReservedKobo()), Money.toNaira(limitKobo),
                     cert == null ? null : cert.toBase64Url(),
                     d.getCertificateExpiresAt() == null ? null : d.getCertificateExpiresAt().toString());

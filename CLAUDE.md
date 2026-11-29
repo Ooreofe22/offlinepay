@@ -54,14 +54,14 @@ The byte formats, field sizes and verification order are specified in `docs/PROT
   - Java code: auth (OTP via email, JWT, sessions), admin endpoints, offline wallet, devices, settlement, and the protocol classes.
   - Admin portal: plain HTML/CSS/JS in `src/main/resources/static/portal/`, served at `/portal/`, using the `/admin/*` API with the `X-Admin-Key` header (checked by `AdminKeyFilter`).
   - Deployment: Dockerfile + `railway.json` for Railway, Neon PostgreSQL via `DATABASE_URL`/`DATABASE_USERNAME`/`DATABASE_PASSWORD`. Steps in `docs/DEPLOYMENT.md`. The prod profile refuses to start with weak secrets (`ProductionSettingsCheck`).
-  - Tests: `ProtocolTest`, `SettlementIntegrationTest`, `AdminPortalTest`, plus `PhoneSimulator` for building fake devices, certificates and tokens.
+  - Tests: `ProtocolTest`, `ProtocolVectorsTest`, `SettlementIntegrationTest`, `AdminPortalTest`, `ApiBehaviourTest`, plus `TestAccounts` (creates users through the ledger) and `PhoneSimulator` for building fake devices, certificates and tokens.
 - **Endpoints:**
   - `/auth/signup/*`, `/auth/login/*`, `/auth/refresh`, `/auth/logout`
   - `/offline/bank-public-key`
   - `/offline/devices`
   - `/offline/wallet` (plus `/load`, `/unload` and `/certificate`)
   - `/offline/sync`, `/offline/payments`
-  - `/admin/*`: stats, accounts (list, detail, suspend, reactivate), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events
+  - `/admin/*`: stats, accounts (list, detail with ledger statement, suspend, reactivate), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events, reconciliation, audit log
 - **Not built yet:** everything in "Work to do" below.
 
 ## Work to do
@@ -128,15 +128,29 @@ The full design is in `docs/DESIGN_DECISIONS.md`.
 
 ## How to work in this repo
 
-- Build and test with `mvn test` (there is no Maven wrapper yet). All tests must pass before committing.
+- Build and test with `mvn test` (there is no Maven wrapper yet). All tests must pass before committing. GitHub Actions (`.github/workflows/ci.yml`) runs them on every push; don't merge a red build.
 - Work on a branch per piece of work, for example `feat/attack-tests` or `feat/revocation`. Commit small, with clear messages. Open a PR to `main` when a piece is done.
-- Every new rejection code goes in four places:
+- Every new rejection code goes in five places:
   - `SettlementResult`
-  - the security-event log
+  - the security-event log (`SecurityEventType`)
+  - a Flyway migration that widens the `security_events.type` check constraint
   - `docs/PROTOCOL.md`, if it's visible to the app
   - the attack test that proves it
 - Don't add features beyond this list without asking the owner. This is an assessed final-year project, and the scope is fixed by its objectives.
 - Write code the owner can explain in a defence: readable, commented where the security reasoning isn't obvious, and with no clever tricks.
+
+## Engineering rules (agreed with the owner)
+
+1. **Money only moves through `LedgerService`.** It changes the balance and writes double-entry rows that add up to zero, in the caller's transaction. Never call `setBalanceKobo` or `setReservedKobo` anywhere else. All amounts are `long` kobo; JSON shows naira. `GET /admin/reconciliation` and `booksBalanceAfterPaymentsUnloadsAndFraudRecovery` must stay green.
+2. **Every endpoint that moves money is safe to retry.** Load and unload go through `IdempotencyService` with the `Idempotency-Key` header; any new money-moving endpoint must too. Settlement is idempotent through the payment ID.
+3. **Never trust the client.** The server re-runs every check and uses its own clock.
+4. **Bounded risk, defence in depth.** Each layer assumes the one before it failed (the report's core argument).
+5. **One protocol contract.** `docs/PROTOCOL.md` plus `docs/test-vectors/protocol-v1.json`. `ProtocolVectorsTest` must pass, and the Flutter app runs the same vectors. A byte-format change means a new version and a new vector file; `protocol-v1.json` never changes.
+6. **Schema changes are Flyway migrations.** Add `src/main/resources/db/migration/V<n>__what.sql`; never edit one that has run. Hibernate only validates (`ddl-auto=validate`). New enum values need a migration, because the columns have check constraints.
+7. **Errors are `{code, message}` with a code from `ErrorCode`.** Throw `ApiException`, never a bare `IllegalStateException`. Every admin change is written to `admin_actions` (`AdminAction`).
+8. **Security basics.** Secrets only in environment variables; the admin key never ships in the app; the prod profile refuses weak secrets (`ProductionSettingsCheck`).
+9. **Modular monolith.** Packages: `auth`, `ledger`, `idempotency`, `offline`, `admin`. Reads for reporting may use another package's repositories; changes to devices or money go through the owning package's service (e.g. admin freezing calls `OfflineWalletService.freezeDevice`).
+10. **Automated checks.** New behaviour comes with a test; CI runs everything.
 
 ## Objectives this backend serves (from Chapter 1)
 

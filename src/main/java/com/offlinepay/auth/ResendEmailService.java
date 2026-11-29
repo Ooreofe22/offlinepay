@@ -1,5 +1,7 @@
 package com.offlinepay.auth;
 
+import com.offlinepay.exception.ApiException;
+import com.offlinepay.exception.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -65,7 +67,7 @@ public class ResendEmailService implements EmailService {
                     .toBodilessEntity();
         } catch (Exception e) {
             log.error("Failed to send OTP email via Resend to {}", email, e);
-            throw new IllegalStateException("Could not send verification email. Please try again.");
+            throw new ApiException(ErrorCode.EMAIL_SEND_FAILED, "Could not send the verification email. Please try again.");
         }
     }
 }

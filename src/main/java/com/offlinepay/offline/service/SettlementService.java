@@ -1,5 +1,6 @@
 package com.offlinepay.offline.service;
 
+import com.offlinepay.ledger.LedgerService;
 import com.offlinepay.model.User;
 import com.offlinepay.offline.model.*;
 import com.offlinepay.offline.protocol.PayerCertificate;
@@ -54,10 +55,12 @@ public class SettlementService {
     private final UserRepository userRepository;
     private final OfflinePaymentRepository paymentRepository;
     private final SecurityEventRepository eventRepository;
+    private final LedgerService ledger;
 
     public SettlementService(BankKeyService bankKeyService, DeviceRepository deviceRepository,
                              UserRepository userRepository, OfflinePaymentRepository paymentRepository,
-                             SecurityEventRepository eventRepository) {
+                             SecurityEventRepository eventRepository, LedgerService ledger) {
+        this.ledger = ledger;
         this.bankKeyService = bankKeyService;
         this.deviceRepository = deviceRepository;
         this.userRepository = userRepository;
@@ -149,19 +152,13 @@ public class SettlementService {
         boolean overspend = payerDevice.getReservedKobo() < token.amountKobo();
         FraudFlag flag = counterReused ? FraudFlag.DOUBLE_SPEND : overspend ? FraudFlag.OVERSPEND : FraudFlag.NONE;
 
-        // Move the money: from the reserve first, any shortfall from the payer's main balance
+        // Move the money: from the reserve first, any shortfall from the payer's main balance.
+        // The ledger changes the balances and records the matching double-entry rows together.
         long amount = token.amountKobo();
         long fromReserve = Math.min(payerDevice.getReservedKobo(), amount);
         long fromMain = amount - fromReserve;
-        payerDevice.setReservedKobo(payerDevice.getReservedKobo() - fromReserve);
+        ledger.settleOfflinePayment(paymentId, payer, payerDevice, receiver, fromReserve, fromMain);
         payerDevice.setHighestCounterSeen(Math.max(payerDevice.getHighestCounterSeen(), token.counter()));
-        payerDevice.setUpdatedAt(Instant.now());
-        if (fromMain > 0) {
-            payer.setBalance(Money.toNaira(Money.toKobo(payer.getBalance()) - fromMain));
-            payer.setUpdatedAt(Instant.now());
-        }
-        receiver.setBalance(Money.toNaira(Money.toKobo(receiver.getBalance()) + amount));
-        receiver.setUpdatedAt(Instant.now());
 
         if (flag != FraudFlag.NONE) {
             payerDevice.setStatus(DeviceStatus.FROZEN);

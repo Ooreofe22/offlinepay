@@ -3,7 +3,7 @@ package com.offlinepay.offline.service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 
-/** Naira (BigDecimal, as stored on User.balance) <-> kobo (long, as used in tokens). */
+/** Kobo (long, how every amount is stored and signed) <-> naira (BigDecimal, how JSON shows amounts). */
 public final class Money {
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
