@@ -16,11 +16,15 @@ public enum ErrorCode {
     INVALID_AMOUNT(HttpStatus.BAD_REQUEST),
     INVALID_PUBLIC_KEY(HttpStatus.BAD_REQUEST),
     INVALID_IDEMPOTENCY_KEY(HttpStatus.BAD_REQUEST),
+    INVALID_ATTESTATION(HttpStatus.BAD_REQUEST),
 
     // 401: not who you say you are
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED),
     INVALID_CODE(HttpStatus.UNAUTHORIZED),
     SESSION_INVALID(HttpStatus.UNAUTHORIZED),
+
+    // 403: logged in, but this isn't yours
+    FORBIDDEN(HttpStatus.FORBIDDEN),
 
     // 404
     NOT_FOUND(HttpStatus.NOT_FOUND),
@@ -44,9 +48,13 @@ public enum ErrorCode {
     OFFLINE_WALLET_EMPTY(HttpStatus.CONFLICT),
     DEVICE_NOT_ACTIVE(HttpStatus.CONFLICT),
     DEVICE_NOT_FROZEN(HttpStatus.CONFLICT),
+    DEVICE_NOT_TRUSTED(HttpStatus.CONFLICT),
 
     // 422: an Idempotency-Key was reused for a different request
     IDEMPOTENCY_KEY_REUSED(HttpStatus.UNPROCESSABLE_ENTITY),
+
+    // 429: too many requests; wait for the number of seconds in the Retry-After header (B5)
+    RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS),
 
     // 5xx
     EMAIL_SEND_FAILED(HttpStatus.BAD_GATEWAY),

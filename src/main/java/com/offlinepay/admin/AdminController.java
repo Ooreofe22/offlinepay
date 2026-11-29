@@ -12,6 +12,7 @@ import com.offlinepay.offline.repository.OfflinePaymentRepository;
 import com.offlinepay.offline.repository.SecurityEventRepository;
 import com.offlinepay.offline.service.Money;
 import com.offlinepay.offline.service.OfflineWalletService;
+import com.offlinepay.offline.service.ReleaseService;
 import com.offlinepay.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,11 +40,14 @@ public class AdminController {
     private final AdminActionRepository auditLog;
     private final LedgerService ledger;
     private final OfflineWalletService walletService;
+    private final ReleaseService releaseService;
 
     public AdminController(UserRepository userRepository, DeviceRepository deviceRepository,
                            OfflinePaymentRepository paymentRepository, SecurityEventRepository eventRepository,
-                           AdminActionRepository auditLog, LedgerService ledger, OfflineWalletService walletService) {
+                           AdminActionRepository auditLog, LedgerService ledger, OfflineWalletService walletService,
+                           ReleaseService releaseService) {
         this.walletService = walletService;
+        this.releaseService = releaseService;
         this.userRepository = userRepository;
         this.deviceRepository = deviceRepository;
         this.paymentRepository = paymentRepository;
@@ -60,7 +64,9 @@ public class AdminController {
         body.put("users", userRepository.count());
         body.put("devices", deviceRepository.count());
         body.put("frozenDevices", deviceRepository.countByStatus(DeviceStatus.FROZEN));
-        body.put("settledPayments", paymentRepository.count());
+        body.put("settledPayments", paymentRepository.countByStatus(PaymentStatus.SETTLED));
+        body.put("paymentsOnHold", paymentRepository.countByStatus(PaymentStatus.ON_HOLD));
+        body.put("accountsUnderReview", userRepository.countByUnderReviewTrue());
         body.put("settledVolume", Money.toNaira(paymentRepository.totalVolumeKobo()));
         body.put("doubleSpends", paymentRepository.countByFraudFlag(FraudFlag.DOUBLE_SPEND));
         body.put("overspends", paymentRepository.countByFraudFlag(FraudFlag.OVERSPEND));
@@ -129,16 +135,21 @@ public class AdminController {
         return deviceRepository.findAllByOrderByCreatedAtDesc().stream().map(DeviceView::from).toList();
     }
 
-    /** Freeze a device by hand, e.g. the owner reports the phone stolen. */
+    /**
+     * Freeze a device by hand and revoke its certificates (B2). Body: {reason?, reportedStolen?}.
+     * reportedStolen = the owner called the bank about a theft; the bank then refunds the owner
+     * for payments signed after now (DESIGN_DECISIONS.md section 1).
+     */
     @PostMapping("/devices/{id}/freeze")
     @Transactional
-    public Map<String, String> freeze(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body,
+    public Map<String, String> freeze(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body,
                                       HttpServletRequest request) {
-        String reason = body == null || body.get("reason") == null || body.get("reason").isBlank()
-                ? "no reason given" : body.get("reason").trim();
+        Object given = body == null ? null : body.get("reason");
+        String reason = given == null || given.toString().isBlank() ? "no reason given" : given.toString().trim();
         if (reason.length() > 120) reason = reason.substring(0, 120);
-        walletService.freezeDevice(id, "Frozen by the bank: " + reason);
-        audit("FREEZE_DEVICE", "DEVICE", String.valueOf(id), reason, request);
+        boolean reportedStolen = body != null && Boolean.TRUE.equals(body.get("reportedStolen"));
+        walletService.freezeDevice(id, "Frozen by the bank: " + reason, reportedStolen);
+        audit(reportedStolen ? "FREEZE_DEVICE_STOLEN" : "FREEZE_DEVICE", "DEVICE", String.valueOf(id), reason, request);
         return Map.of("deviceId", String.valueOf(id), "status", "FROZEN");
     }
 
@@ -152,11 +163,20 @@ public class AdminController {
         return Map.of("deviceId", String.valueOf(id), "status", "ACTIVE");
     }
 
+    /** B3: the bank has reviewed an account flagged for receiving from frozen devices; its held money can be released. */
+    @PostMapping("/accounts/{id}/clear-review")
+    @Transactional
+    public Map<String, String> clearReview(@PathVariable String id, HttpServletRequest request) {
+        User u = releaseService.clearReview(id);
+        audit("CLEAR_REVIEW", "ACCOUNT", id, u.getEmail(), request);
+        return Map.of("id", id, "underReview", "false");
+    }
+
     // ---- payments and the security log ----
 
     @GetMapping("/payments")
     public List<PaymentView> payments() {
-        return paymentRepository.findAllByOrderBySettledAtDesc().stream().map(PaymentView::from).toList();
+        return paymentRepository.findAllByOrderByIdDesc().stream().map(PaymentView::from).toList();
     }
 
     @GetMapping("/payments/flagged")
@@ -196,9 +216,9 @@ public class AdminController {
         a.setTargetType(targetType);
         a.setTargetId(targetId);
         a.setDetail(truncate(detail, 200));
-        // Behind Railway's proxy the caller's address is the first entry of X-Forwarded-For
-        String forwarded = request.getHeader("X-Forwarded-For");
-        a.setIpAddress(truncate(forwarded != null ? forwarded.split(",")[0].trim() : request.getRemoteAddr(), 64));
+        // The real caller's address: behind Railway's proxy, Tomcat fills it from X-Forwarded-For
+        // (prod profile: server.forward-headers-strategy=native), trusting only the proxy's own header
+        a.setIpAddress(truncate(request.getRemoteAddr(), 64));
         a.setUserAgent(truncate(request.getHeader("User-Agent"), 200));
         auditLog.save(a);
     }
@@ -215,31 +235,34 @@ public class AdminController {
 
     // ---- response shapes ----
 
-    public record AccountView(String id, String email, String displayName, BigDecimal balance, String status,
-                              Instant createdAt) {
+    public record AccountView(String id, String email, String displayName, BigDecimal balance, BigDecimal held,
+                              String status, boolean underReview, String reviewReason, Instant lastSyncAt, Instant createdAt) {
         static AccountView from(User u) {
-            return new AccountView(u.getId(), u.getEmail(), u.getDisplayName(), Money.toNaira(u.getBalanceKobo()), u.getStatus().name(),
-                    u.getCreatedAt());
+            return new AccountView(u.getId(), u.getEmail(), u.getDisplayName(), Money.toNaira(u.getBalanceKobo()),
+                    Money.toNaira(u.getHeldKobo()), u.getStatus().name(), u.isUnderReview(), u.getReviewReason(),
+                    u.getLastSyncAt(), u.getCreatedAt());
         }
     }
 
     public record DeviceView(String deviceId, String userId, String userEmail, String displayName, String label,
-                             String status, BigDecimal offlineReserved, long highestCounterSeen, String frozenReason,
-                             Instant frozenAt, Instant certificateExpiresAt, Instant createdAt) {
+                             String status, String hardwareLevel, BigDecimal offlineReserved, long highestCounterSeen,
+                             String frozenReason, Instant frozenAt, Instant certificateExpiresAt, Instant createdAt) {
         static DeviceView from(Device d) {
             return new DeviceView(String.valueOf(d.getId()), d.getUser().getId(), d.getUser().getEmail(),
-                    d.getUser().getDisplayName(), d.getLabel(), d.getStatus().name(),
+                    d.getUser().getDisplayName(), d.getLabel(), d.getStatus().name(), d.getHardwareLevel().name(),
                     Money.toNaira(d.getReservedKobo()), d.getHighestCounterSeen(), d.getFrozenReason(),
                     d.getFrozenAt(), d.getCertificateExpiresAt(), d.getCreatedAt());
         }
     }
 
     public record PaymentView(String paymentId, String payer, String receiver, BigDecimal amount, long counter,
-                              String fraudFlag, BigDecimal recoveredFromMain, Instant signedAt, Instant settledAt) {
+                              String status, String fraudFlag, BigDecimal recoveredFromMain, BigDecimal bankAbsorbed,
+                              Instant signedAt, Instant settledAt) {
         static PaymentView from(OfflinePayment p) {
             return new PaymentView(p.getPaymentId(), p.getPayerName(), p.getReceiverName(),
-                    Money.toNaira(p.getAmountKobo()), p.getCounter(), p.getFraudFlag().name(),
-                    Money.toNaira(p.getRecoveredFromMainKobo()), p.getSignedAt(), p.getSettledAt());
+                    Money.toNaira(p.getAmountKobo()), p.getCounter(), p.getStatus().name(), p.getFraudFlag().name(),
+                    Money.toNaira(p.getRecoveredFromMainKobo()), Money.toNaira(p.getBankAbsorbedKobo()),
+                    p.getSignedAt(), p.getSettledAt());
         }
     }
 
@@ -256,17 +279,19 @@ public class AdminController {
 
     public record PaymentDetail(String paymentId, String payer, String payerUserId, String payerDeviceId,
                                 String receiver, String receiverUserId, String receiverDeviceId, BigDecimal amount,
-                                long counter, String nonce, String certificateSerial, String fraudFlag,
-                                BigDecimal recoveredFromMain, String submittedByUserId, Instant signedAt,
-                                Instant settledAt, String rawToken) {
+                                long counter, String nonce, String certificateSerial, String status, String fraudFlag,
+                                BigDecimal recoveredFromMain, BigDecimal bankAbsorbed, Instant creditHeldUntil,
+                                String submittedByUserId, Instant signedAt, Instant settledAt, Instant releasedAt,
+                                String rawToken) {
         static PaymentDetail from(OfflinePayment p) {
             // 64-bit IDs go out as strings: JavaScript numbers lose precision above 2^53
             return new PaymentDetail(p.getPaymentId(), p.getPayerName(), p.getPayerUserId(),
                     String.valueOf(p.getPayerDeviceId()), p.getReceiverName(), p.getReceiverUserId(),
                     String.valueOf(p.getReceiverDeviceId()), Money.toNaira(p.getAmountKobo()), p.getCounter(),
-                    String.valueOf(p.getNonce()), String.valueOf(p.getCertificateSerial()), p.getFraudFlag().name(),
-                    Money.toNaira(p.getRecoveredFromMainKobo()), p.getSubmittedByUserId(), p.getSignedAt(),
-                    p.getSettledAt(), p.getRawToken());
+                    String.valueOf(p.getNonce()), String.valueOf(p.getCertificateSerial()), p.getStatus().name(),
+                    p.getFraudFlag().name(), Money.toNaira(p.getRecoveredFromMainKobo()), Money.toNaira(p.getBankAbsorbedKobo()),
+                    p.getReceiverCreditHeldUntil(), p.getSubmittedByUserId(), p.getSignedAt(), p.getSettledAt(),
+                    p.getReleasedAt(), p.getRawToken());
         }
     }
 }

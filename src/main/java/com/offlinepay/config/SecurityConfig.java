@@ -1,6 +1,8 @@
 package com.offlinepay.config;
 
 import com.offlinepay.admin.AdminKeyFilter;
+import com.offlinepay.ratelimit.RateLimitFilter;
+import com.offlinepay.ratelimit.RateLimiter;
 import com.offlinepay.security.JwtAuthFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -26,10 +28,12 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
+    private final RateLimiter rateLimiter;
     private final String adminApiKey;
 
-    public SecurityConfig(JwtAuthFilter jwtAuthFilter, @Value("${admin.api-key}") String adminApiKey) {
+    public SecurityConfig(JwtAuthFilter jwtAuthFilter, RateLimiter rateLimiter, @Value("${admin.api-key}") String adminApiKey) {
         this.jwtAuthFilter = jwtAuthFilter;
+        this.rateLimiter = rateLimiter;
         this.adminApiKey = adminApiKey;
     }
 
@@ -51,7 +55,9 @@ public class SecurityConfig {
                         // everything else (wallet, devices, sync, payments) needs a valid JWT
                         .anyRequest().authenticated())
                 .addFilterBefore(new AdminKeyFilter(adminApiKey), UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                // B5: after the JWT filter, so per-user limits know who is calling
+                .addFilterAfter(new RateLimitFilter(rateLimiter), JwtAuthFilter.class);
         return http.build();
     }
 }

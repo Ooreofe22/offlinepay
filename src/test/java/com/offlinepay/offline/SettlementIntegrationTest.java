@@ -69,6 +69,10 @@ class SettlementIntegrationTest {
         return Money.toNaira(users.findById(p.user().getId()).orElseThrow().getBalanceKobo());
     }
 
+    private BigDecimal held(Person p) {
+        return Money.toNaira(users.findById(p.user().getId()).orElseThrow().getHeldKobo());
+    }
+
     private long reserveKobo(Person p) {
         return devices.findById(p.phone().deviceId()).orElseThrow().getReservedKobo();
     }
@@ -170,7 +174,8 @@ class SettlementIntegrationTest {
         assertEquals(SettlementResult.Status.SETTLED, second.status());
         assertEquals(FraudFlag.DOUBLE_SPEND, second.fraudFlag());
         assertNaira("56000", balance(bayo));
-        assertNaira("56000", balance(chidi));       // bank guarantee: honest receiver is paid
+        assertNaira("50000", balance(chidi));       // bank guarantee: honest receiver is paid...
+        assertNaira("6000", held(chidi));           // ...but money from a flagged payment is held for 48 hours (B3)
         assertNaira("38000", balance(ada));         // ₦2,000 shortfall recovered from Ada's main balance
         assertEquals(0, reserveKobo(ada));
         assertEquals(DeviceStatus.FROZEN, devices.findById(ada.phone().deviceId()).orElseThrow().getStatus());
@@ -191,7 +196,8 @@ class SettlementIntegrationTest {
         assertEquals(FraudFlag.NONE, settlement.settle(a.toBase64Url(), bayo.user().getId()).fraudFlag());
         assertEquals(FraudFlag.OVERSPEND, settlement.settle(b.toBase64Url(), chidi.user().getId()).fraudFlag());
 
-        assertNaira("54000", balance(chidi));
+        assertNaira("50000", balance(chidi));
+        assertNaira("4000", held(chidi));           // flagged payment: credited, but held (B3)
         assertNaira("42000", balance(ada));         // 50,000 - 5,000 loaded - 3,000 recovered
         assertEquals(DeviceStatus.FROZEN, devices.findById(ada.phone().deviceId()).orElseThrow().getStatus());
     }

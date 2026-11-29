@@ -53,6 +53,11 @@ public class Device {
 
     private String label;
 
+    /** Where the private key lives, proven by key attestation at registration; sets the offline limit (B4). */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private HardwareLevel hardwareLevel = HardwareLevel.UNVERIFIED;
+
     private Instant createdAt = Instant.now();
     private Instant updatedAt = Instant.now();
 

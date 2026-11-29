@@ -9,7 +9,13 @@ public enum SecurityEventType {
     UNKNOWN_DEVICE,
     KEY_MISMATCH,
     CERTIFICATE_EXPIRED,
+    /** B1: the payment claims to be signed before its certificate was issued. */
+    TIMESTAMP_BEFORE_CERTIFICATE,
+    /** B1: the bank received it more than 24 hours after the certificate expired (bank's clock). */
+    SETTLEMENT_DEADLINE_PASSED,
     OVER_CERTIFICATE_LIMIT,
+    /** B2: signed after the payer's phone was frozen, and the receiver's phone already had the revocation list. */
+    CERTIFICATE_REVOKED,
     NOT_A_PARTY,
     DOUBLE_SPEND_DETECTED,
     OVERSPEND_DETECTED

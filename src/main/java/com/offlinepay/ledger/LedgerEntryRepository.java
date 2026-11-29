@@ -24,6 +24,13 @@ public interface LedgerEntryRepository extends JpaRepository<LedgerEntry, Long> 
             + "WHERE e.account = com.offlinepay.ledger.LedgerAccount.DEVICE_RESERVE GROUP BY e.deviceId")
     List<DeviceTotal> deviceReserveTotals();
 
+    @Query("SELECT e.userId AS id, SUM(e.amountKobo) AS total FROM LedgerEntry e "
+            + "WHERE e.account = com.offlinepay.ledger.LedgerAccount.USER_HELD GROUP BY e.userId")
+    List<UserTotal> userHeldTotals();
+
+    @Query("SELECT COALESCE(SUM(e.amountKobo), 0) FROM LedgerEntry e WHERE e.account = com.offlinepay.ledger.LedgerAccount.PAYMENT_HOLD")
+    long paymentHoldTotal();
+
     interface UserTotal {
         String getId();
         Long getTotal();

@@ -172,4 +172,16 @@ class ProtocolTest {
         assertTrue(bytes < 400, "token is " + bytes + " bytes");
         assertTrue(qr.length() < 600, "QR text is " + qr.length() + " characters");
     }
+
+    @Test
+    void sellerRefusesAPaymentFromARevokedCertificate() {
+        long now = System.currentTimeMillis() / 1000;
+        PhoneSimulator ada = payerWithCertificate(1001, 1_000_000, now + 86400);
+        PhoneSimulator bayo = receiver(2002);
+        PaymentRequest request = bayo.requestPayment(100_000);
+        PaymentToken token = ada.pay(request);
+        assertEquals(OfflineVerifier.Result.VALID, OfflineVerifier.verify(token, request, bank.getPublic(), now, java.util.Set.of(999L)));
+        assertEquals(OfflineVerifier.Result.CERTIFICATE_REVOKED,
+                OfflineVerifier.verify(token, request, bank.getPublic(), now, java.util.Set.of(ada.certificate().serial())));
+    }
 }

@@ -8,6 +8,8 @@ import com.offlinepay.model.UserStatus;
 import com.offlinepay.offline.crypto.EcKeys;
 import com.offlinepay.offline.model.Device;
 import com.offlinepay.offline.model.DeviceStatus;
+import com.offlinepay.offline.model.HardwareLevel;
+import com.offlinepay.offline.model.RevocationReason;
 import com.offlinepay.offline.protocol.PayerCertificate;
 import com.offlinepay.offline.repository.DeviceRepository;
 import com.offlinepay.repository.UserRepository;
@@ -17,13 +19,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 /**
  * Everything the phone does with the bank while ONLINE:
- * register its key, load/unload the offline wallet, and renew its certificate.
+ * register its key, load/unload the offline wallet, renew its certificate, and freeze a lost phone.
  */
 @Service
 public class OfflineWalletService {
@@ -34,32 +37,58 @@ public class OfflineWalletService {
     private final UserRepository userRepository;
     private final BankKeyService bankKeyService;
     private final LedgerService ledger;
-    private final long walletLimitKobo;
+    private final RevocationService revocations;
+    private final AttestationService attestation;
+    private final Clock clock;
+    private final long strongboxLimitKobo;
+    private final long teeLimitKobo;
+    private final long unverifiedLimitKobo;
     private final int certificateValidityDays;
 
     public OfflineWalletService(DeviceRepository deviceRepository, UserRepository userRepository,
-                                BankKeyService bankKeyService, LedgerService ledger,
-                                @Value("${offline.wallet-limit:20000}") BigDecimal walletLimitNaira,
+                                BankKeyService bankKeyService, LedgerService ledger, RevocationService revocations,
+                                AttestationService attestation, Clock clock,
+                                @Value("${offline.limits.strongbox:20000}") BigDecimal strongboxLimitNaira,
+                                @Value("${offline.limits.tee:10000}") BigDecimal teeLimitNaira,
+                                @Value("${offline.limits.unverified:0}") BigDecimal unverifiedLimitNaira,
                                 @Value("${offline.certificate-validity-days:7}") int certificateValidityDays) {
         this.deviceRepository = deviceRepository;
         this.userRepository = userRepository;
         this.bankKeyService = bankKeyService;
         this.ledger = ledger;
-        this.walletLimitKobo = Money.toKobo(walletLimitNaira);
+        this.revocations = revocations;
+        this.attestation = attestation;
+        this.clock = clock;
+        this.strongboxLimitKobo = Money.toKobo(strongboxLimitNaira);
+        this.teeLimitKobo = Money.toKobo(teeLimitNaira);
+        this.unverifiedLimitKobo = Money.toKobo(unverifiedLimitNaira);
         this.certificateValidityDays = certificateValidityDays;
     }
 
-    public long walletLimitKobo() {
-        return walletLimitKobo;
+    /**
+     * B4: the most a device may hold offline, by where its key lives. A key in software (or on a
+     * rooted phone) gets no offline wallet at all: anyone with the phone could copy the key out.
+     */
+    public long limitFor(Device device) {
+        return switch (device.getHardwareLevel()) {
+            case STRONGBOX -> strongboxLimitKobo;
+            case TEE -> teeLimitKobo;
+            case UNVERIFIED -> unverifiedLimitKobo;
+            case SOFTWARE -> 0;
+        };
+    }
+
+    public String attestationChallenge(String userId) {
+        return attestation.newChallenge(userId);
     }
 
     /**
      * Registers the phone's public key. One active device per user: a new registration
      * revokes the old one, but only once its offline wallet is empty, so reserved money
-     * is never stranded on a lost key.
+     * is never stranded on a lost key. The attestation evidence sets the hardware level (B4).
      */
     @Transactional
-    public Device registerDevice(String userId, byte[] publicKey, String label) {
+    public Device registerDevice(String userId, byte[] publicKey, String label, AttestationService.Evidence evidence) {
         User user = activeUser(userId);
         byte[] raw;
         try {
@@ -67,6 +96,7 @@ public class OfflineWalletService {
         } catch (IllegalArgumentException e) {
             throw new ApiException(ErrorCode.INVALID_PUBLIC_KEY, e.getMessage());
         }
+        HardwareLevel level = attestation.levelOf(userId, raw, evidence);
 
         deviceRepository.findFirstByUserAndStatusInOrderByCreatedAtDesc(user,
                 List.of(DeviceStatus.ACTIVE, DeviceStatus.FROZEN)).ifPresent(existing -> {
@@ -86,7 +116,14 @@ public class OfflineWalletService {
         device.setUser(user);
         device.setPublicKey(raw);
         device.setLabel(label);
+        device.setHardwareLevel(level);
         return deviceRepository.save(device);
+    }
+
+    /** Without attestation evidence (tests, emulators): the device registers as UNVERIFIED. */
+    @Transactional
+    public Device registerDevice(String userId, byte[] publicKey, String label) {
+        return registerDevice(userId, publicKey, label, null);
     }
 
     public Device currentDevice(String userId) {
@@ -97,27 +134,33 @@ public class OfflineWalletService {
                 .orElseThrow(() -> new ApiException(ErrorCode.NO_DEVICE, "No device registered - register this phone first"));
     }
 
-    /** Moves money from the main balance into the offline wallet and issues a fresh certificate. */
+    /**
+     * Moves money from the main balance into the offline wallet and issues a fresh certificate.
+     * Only the main balance can be loaded: money the bank is holding (B3) can't.
+     */
     @Transactional
     public LoadResult load(String userId, BigDecimal amountNaira) {
         long amount = positiveKobo(amountNaira);
         User user = lockedUser(userId);
         requireActive(user);
         Device device = lockedActiveDevice(user);
+        long limit = requireTrusted(device);
 
-        if (device.getReservedKobo() + amount > walletLimitKobo) {
-            throw new ApiException(ErrorCode.WALLET_LIMIT_EXCEEDED, "Offline wallet limit is ₦" + Money.toNaira(walletLimitKobo)
-                    + " - you can add at most ₦" + Money.toNaira(walletLimitKobo - device.getReservedKobo()));
+        if (device.getReservedKobo() + amount > limit) {
+            throw new ApiException(ErrorCode.WALLET_LIMIT_EXCEEDED, "This phone's offline limit is ₦" + Money.toNaira(limit)
+                    + " - you can add at most ₦" + Money.toNaira(Math.max(0, limit - device.getReservedKobo())));
         }
         if (user.getBalanceKobo() < amount) {
-            throw new ApiException(ErrorCode.INSUFFICIENT_BALANCE, "Insufficient balance");
+            throw new ApiException(ErrorCode.INSUFFICIENT_BALANCE, user.getHeldKobo() > 0
+                    ? "Insufficient balance - ₦" + Money.toNaira(user.getHeldKobo()) + " is held for review and can't be used yet"
+                    : "Insufficient balance");
         }
 
         ledger.loadOfflineWallet(user, device, amount);
         PayerCertificate cert = issueCertificate(user, device);
         userRepository.save(user);
         deviceRepository.save(device);
-        return new LoadResult(device, user.getBalanceKobo(), cert);
+        return new LoadResult(device, user.getBalanceKobo(), user.getHeldKobo(), cert);
     }
 
     /**
@@ -139,14 +182,14 @@ public class OfflineWalletService {
         }
         ledger.unloadOfflineWallet(user, device, amount);
 
-        PayerCertificate cert = device.getReservedKobo() > 0 ? issueCertificate(user, device) : null;
+        PayerCertificate cert = device.getReservedKobo() > 0 && limitFor(device) > 0 ? issueCertificate(user, device) : null;
         if (cert == null) {
             device.setCurrentCertificateSerial(null);
             device.setCertificateExpiresAt(null);
         }
         userRepository.save(user);
         deviceRepository.save(device);
-        return new LoadResult(device, user.getBalanceKobo(), cert);
+        return new LoadResult(device, user.getBalanceKobo(), user.getHeldKobo(), cert);
     }
 
     /** Re-issues the certificate with a fresh expiry date. */
@@ -154,6 +197,7 @@ public class OfflineWalletService {
     public PayerCertificate renewCertificate(String userId) {
         User user = activeUser(userId);
         Device device = lockedActiveDevice(user);
+        requireTrusted(device);
         if (device.getReservedKobo() <= 0) {
             throw new ApiException(ErrorCode.OFFLINE_WALLET_EMPTY, "Load your offline wallet first");
         }
@@ -163,24 +207,41 @@ public class OfflineWalletService {
     }
 
     /**
-     * Freezes an active device, e.g. reported stolen or under fraud review. A frozen device
-     * cannot load money or get a new certificate; payments it already signed still settle
-     * for their receivers (the bank guarantee). B2 will also revoke its certificate here.
+     * The owner freezes their own phone, e.g. from a new phone after the old one was stolen (B2).
+     * Revokes its certificates; the liability rule then refunds the owner for payments signed after now.
      */
     @Transactional
-    public Device freezeDevice(long deviceId, String reason) {
+    public Device freezeOwnDevice(String userId, long deviceId) {
         Device d = lockedDevice(deviceId);
+        if (!d.getUser().getId().equals(userId)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "That device is not yours");
+        }
+        return freeze(d, "Reported stolen or lost by the owner", RevocationReason.REPORTED_STOLEN);
+    }
+
+    /** The bank freezes a device (admin portal). reportedStolen = the owner called the bank about a theft. */
+    @Transactional
+    public Device freezeDevice(long deviceId, String reason, boolean reportedStolen) {
+        return freeze(lockedDevice(deviceId), reason,
+                reportedStolen ? RevocationReason.REPORTED_STOLEN : RevocationReason.FROZEN_BY_BANK);
+    }
+
+    private Device freeze(Device d, String reason, RevocationReason why) {
         if (d.getStatus() != DeviceStatus.ACTIVE) {
             throw new ApiException(ErrorCode.DEVICE_NOT_ACTIVE, "Only an active device can be frozen");
         }
         d.setStatus(DeviceStatus.FROZEN);
         d.setFrozenReason(reason);
-        d.setFrozenAt(Instant.now());
-        d.setUpdatedAt(Instant.now());
+        d.setFrozenAt(clock.instant());
+        d.setUpdatedAt(clock.instant());
+        revocations.revokeAll(d, why, reason);
         return deviceRepository.save(d);
     }
 
-    /** Lifts a freeze after review (e.g. the double-spend was a genuine app bug). */
+    /**
+     * Lifts a freeze after review (e.g. the double-spend was a genuine app bug). Revoked certificates
+     * stay revoked: the phone gets a new one at its next load or renewal.
+     */
     @Transactional
     public Device unfreezeDevice(long deviceId) {
         Device d = lockedDevice(deviceId);
@@ -194,26 +255,33 @@ public class OfflineWalletService {
         return deviceRepository.save(d);
     }
 
-    private Device lockedDevice(long deviceId) {
-        return deviceRepository.findByIdForUpdate(deviceId)
-                .orElseThrow(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND, "Device not found"));
-    }
-
     /**
      * The certificate's limit equals what the bank actually holds for this device, so a
      * receiver can refuse any single payment larger than the money backing it.
+     * Every certificate is recorded so that a freeze can revoke it (B2).
      */
     private PayerCertificate issueCertificate(User user, Device device) {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Instant expires = now.plus(certificateValidityDays, ChronoUnit.DAYS);
         long serial = Math.abs(RANDOM.nextLong());
         PayerCertificate cert = PayerCertificate.issue(serial, device.getId(), device.getPublicKey(),
                 device.getReservedKobo(), now.getEpochSecond(), expires.getEpochSecond(),
                 user.getDisplayName(), bankKeyService.privateKey());
+        revocations.recordIssued(serial, device.getId(), device.getReservedKobo(),
+                Instant.ofEpochSecond(now.getEpochSecond()), Instant.ofEpochSecond(expires.getEpochSecond()));
         device.setCurrentCertificateSerial(serial);
         device.setCertificateExpiresAt(expires);
         device.setUpdatedAt(now);
         return cert;
+    }
+
+    private long requireTrusted(Device device) {
+        long limit = limitFor(device);
+        if (limit <= 0) {
+            throw new ApiException(ErrorCode.DEVICE_NOT_TRUSTED, "This phone can't hold an offline wallet: its key is not in "
+                    + "secure hardware (" + device.getHardwareLevel() + "). You can still pay online.");
+        }
+        return limit;
     }
 
     private Device lockedActiveDevice(User user) {
@@ -224,6 +292,11 @@ public class OfflineWalletService {
             throw new ApiException(ErrorCode.DEVICE_FROZEN, "This device is frozen for review: " + device.getFrozenReason());
         }
         return device;
+    }
+
+    private Device lockedDevice(long deviceId) {
+        return deviceRepository.findByIdForUpdate(deviceId)
+                .orElseThrow(() -> new ApiException(ErrorCode.DEVICE_NOT_FOUND, "Device not found"));
     }
 
     private User lockedUser(String userId) {
@@ -264,5 +337,5 @@ public class OfflineWalletService {
         return id;
     }
 
-    public record LoadResult(Device device, long mainBalanceKobo, PayerCertificate certificate) {}
+    public record LoadResult(Device device, long mainBalanceKobo, long heldKobo, PayerCertificate certificate) {}
 }
