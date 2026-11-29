@@ -63,6 +63,11 @@ public class PhoneSimulator {
         return PaymentToken.sign(request, certificate, counter++, System.currentTimeMillis() / 1000, keys.getPrivate());
     }
 
+    /** ATTACK helper: sign with a counter AND a timestamp of the attacker's choosing (a tampered app's clock). */
+    public PaymentToken signAt(PaymentRequest request, long forcedCounter, long epochSeconds) {
+        return PaymentToken.sign(request, certificate, forcedCounter, epochSeconds, keys.getPrivate());
+    }
+
     /** ATTACK helper: sign with a counter of the attacker's choosing (e.g. reuse one to double-spend). */
     public PaymentToken payWithCounter(PaymentRequest request, long forcedCounter) {
         return PaymentToken.sign(request, certificate, forcedCounter, System.currentTimeMillis() / 1000, keys.getPrivate());
