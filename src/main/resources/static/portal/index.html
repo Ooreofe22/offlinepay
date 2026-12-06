@@ -3,126 +3,194 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Owo Bank Console</title>
+<title>Owo Bank Operations</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c1f16'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='Arial' font-size='34' font-weight='700' fill='%233fa874'%3E%E2%82%A6%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="portal.css">
 </head>
 <body>
 
 <!-- Sign in -->
 <section id="login" class="login" hidden>
-  <form id="loginForm" class="login-card">
-    <p class="brand"><span class="brand-mark" aria-hidden="true">₦</span> Owo</p>
-    <h1>Bank console</h1>
-    <p class="muted">Enter the admin key set on the server as <code>ADMIN_API_KEY</code>.</p>
-    <label for="keyInput">Admin key</label>
-    <input id="keyInput" type="password" autocomplete="current-password" required>
-    <p id="loginError" class="form-error" role="alert"></p>
-    <button type="submit" class="btn primary">Open console</button>
-  </form>
+  <div class="login-panel">
+    <p class="mark"><span class="mark-glyph" aria-hidden="true">₦</span><span class="mark-text">Owo Bank<span class="mark-sub">Operations</span></span></p>
+    <form id="loginForm" class="login-form">
+      <h1>Sign in to operations</h1>
+      <p class="muted">Staff only. Enter the admin key set on the server as <code>ADMIN_API_KEY</code>.</p>
+      <label for="keyInput">Admin key</label>
+      <input id="keyInput" type="password" autocomplete="current-password" required>
+      <p id="loginError" class="form-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+    </form>
+  </div>
 </section>
 
 <!-- Console -->
 <div id="app" class="app" hidden>
-  <nav class="rail" aria-label="Sections">
-    <p class="brand"><span class="brand-mark" aria-hidden="true">₦</span> Owo <span class="brand-sub">simulated bank</span></p>
-    <ul>
-      <li><a href="#overview" data-view="overview">Overview</a></li>
-      <li><a href="#accounts" data-view="accounts">Accounts</a></li>
-      <li><a href="#devices" data-view="devices">Devices</a></li>
-      <li><a href="#payments" data-view="payments">Payments</a></li>
-      <li><a href="#security" data-view="security">Security log</a></li>
-    </ul>
-    <div class="rail-foot">
+  <aside class="sidebar">
+    <p class="mark"><span class="mark-glyph" aria-hidden="true">₦</span><span class="mark-text">Owo Bank<span class="mark-sub">Operations</span></span></p>
+    <nav aria-label="Sections">
+      <p class="nav-group">Monitor</p>
+      <a href="#overview" data-view="overview"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11h4v6H3zM8 3h4v14H8zM13 7h4v10h-4z"/></svg>Overview</a>
+      <a href="#payments" data-view="payments"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h16v10H2zM2 8h16"/></svg>Payments<span class="nav-count" id="navHold" hidden></span></a>
+      <a href="#security" data-view="security"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V5z"/></svg>Security log</a>
+      <p class="nav-group">Customers</p>
+      <a href="#accounts" data-view="accounts"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="7" r="3.5"/><path d="M3 18c1-4 4-5 7-5s6 1 7 5"/></svg>Accounts<span class="nav-count warn" id="navReview" hidden></span></a>
+      <a href="#devices" data-view="devices"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="2" width="10" height="16" rx="2"/><path d="M9 15h2"/></svg>Phones<span class="nav-count bad" id="navFrozen" hidden></span></a>
+      <p class="nav-group">Books</p>
+      <a href="#ledger" data-view="ledger"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12v14H4zM7 7h6M7 10h6M7 13h4"/></svg>Ledger check</a>
+      <a href="#audit" data-view="audit"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/></svg>Audit log</a>
+    </nav>
+    <div class="sidebar-foot">
       <p id="liveStatus" class="live" aria-live="polite">Connecting</p>
-      <button id="lockBtn" type="button" class="btn quiet">Lock console</button>
+      <button id="lockBtn" type="button" class="btn btn-ghost-dark btn-block">Sign out</button>
     </div>
-  </nav>
+  </aside>
 
-  <main id="main" tabindex="-1">
-    <!-- Overview -->
-    <section data-panel="overview">
-      <p id="statement" class="statement"></p>
-      <div class="split">
-        <div>
-          <h2>Latest payments</h2>
-          <ol id="feedPayments" class="feed"></ol>
-        </div>
-        <div>
-          <h2>Latest security events</h2>
-          <ol id="feedEvents" class="feed"></ol>
-        </div>
+  <div class="workspace">
+    <header class="topbar">
+      <div>
+        <h1 id="pageTitle">Overview</h1>
+        <p id="pageSub" class="muted"></p>
       </div>
-      <h2>What settlement rejected or caught, by check</h2>
-      <div id="checkBars" class="bars"></div>
-    </section>
+      <a id="booksChip" class="books-chip" href="#ledger" hidden></a>
+    </header>
 
-    <!-- Accounts -->
-    <section data-panel="accounts" hidden>
-      <header class="panel-head">
-        <h1>Accounts</h1>
-        <input id="accountSearch" type="search" placeholder="Search by name or email" aria-label="Search accounts">
-      </header>
-      <div id="accountsTable" class="table-wrap"></div>
-    </section>
-
-    <!-- Devices -->
-    <section data-panel="devices" hidden>
-      <header class="panel-head">
-        <h1>Devices</h1>
-      </header>
-      <p class="muted intro">A frozen device can't load money or renew its certificate. Payments it already signed still reach their receivers.</p>
-      <div id="devicesTable" class="table-wrap"></div>
-    </section>
-
-    <!-- Payments -->
-    <section data-panel="payments" hidden>
-      <header class="panel-head">
-        <h1>Payments</h1>
-        <div class="segmented" role="group" aria-label="Show">
-          <button type="button" data-filter="all" aria-pressed="true">All</button>
-          <button type="button" data-filter="flagged" aria-pressed="false">Fraud only</button>
+    <main id="main" tabindex="-1">
+      <!-- Overview -->
+      <section data-panel="overview">
+        <div class="kpis" id="kpis"></div>
+        <div class="attention" id="attention"></div>
+        <div class="grid-2">
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2 id="volumeTitle">Settled volume</h2>
+                <p class="muted" id="volumeSub"></p>
+              </div>
+              <div class="segmented" role="group" aria-label="Time range">
+                <button type="button" data-range="24h" aria-pressed="true">24 hours</button>
+                <button type="button" data-range="14d" aria-pressed="false">14 days</button>
+              </div>
+            </header>
+            <div class="chart" id="volumeChart"></div>
+          </article>
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>Stopped at settlement, by check</h2>
+                <p class="muted" id="checksSub"></p>
+              </div>
+            </header>
+            <div class="chart" id="checksChart"></div>
+          </article>
         </div>
-      </header>
-      <div id="paymentsTable" class="table-wrap"></div>
-    </section>
+        <div class="grid-2">
+          <article class="card">
+            <header class="card-head"><h2>Latest payments</h2><a class="link" href="#payments">All payments</a></header>
+            <div id="recentPayments"></div>
+          </article>
+          <article class="card">
+            <header class="card-head"><h2>Latest security events</h2><a class="link" href="#security">Security log</a></header>
+            <div id="recentEvents"></div>
+          </article>
+        </div>
+      </section>
 
-    <!-- Security log -->
-    <section data-panel="security" hidden>
-      <header class="panel-head">
-        <h1>Security log</h1>
-        <select id="eventFilter" aria-label="Filter by check"><option value="">Every check</option></select>
-      </header>
-      <div id="eventsTable" class="table-wrap"></div>
-    </section>
-  </main>
+      <!-- Payments -->
+      <section data-panel="payments" hidden>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Show">
+            <button type="button" data-pay="all" aria-pressed="true">All</button>
+            <button type="button" data-pay="SETTLED" aria-pressed="false">Settled</button>
+            <button type="button" data-pay="ON_HOLD" aria-pressed="false">On hold</button>
+            <button type="button" data-pay="RELEASED" aria-pressed="false">Released</button>
+            <button type="button" data-pay="fraud" aria-pressed="false">Fraud</button>
+          </div>
+          <input id="paySearch" type="search" placeholder="Search name or payment ID" aria-label="Search payments">
+        </div>
+        <div class="card flush" id="paymentsTable"></div>
+      </section>
+
+      <!-- Accounts -->
+      <section data-panel="accounts" hidden>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Show">
+            <button type="button" data-acc="all" aria-pressed="true">All</button>
+            <button type="button" data-acc="review" aria-pressed="false">Under review</button>
+            <button type="button" data-acc="held" aria-pressed="false">Holding money</button>
+            <button type="button" data-acc="SUSPENDED" aria-pressed="false">Suspended</button>
+          </div>
+          <input id="accSearch" type="search" placeholder="Search name or email" aria-label="Search accounts">
+        </div>
+        <div class="card flush" id="accountsTable"></div>
+      </section>
+
+      <!-- Phones -->
+      <section data-panel="devices" hidden>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Show">
+            <button type="button" data-dev="all" aria-pressed="true">All</button>
+            <button type="button" data-dev="ACTIVE" aria-pressed="false">Active</button>
+            <button type="button" data-dev="FROZEN" aria-pressed="false">Frozen</button>
+          </div>
+        </div>
+        <div class="card flush" id="devicesTable"></div>
+      </section>
+
+      <!-- Security log -->
+      <section data-panel="security" hidden>
+        <div class="toolbar">
+          <select id="eventFilter" aria-label="Filter by check"><option value="">Every check</option></select>
+        </div>
+        <div class="card flush" id="eventsTable"></div>
+      </section>
+
+      <!-- Ledger check -->
+      <section data-panel="ledger" hidden>
+        <article class="card ledger-card" id="ledgerCard"></article>
+      </section>
+
+      <!-- Audit log -->
+      <section data-panel="audit" hidden>
+        <div class="card flush" id="auditTable"></div>
+      </section>
+    </main>
+  </div>
 </div>
 
-<!-- Detail drawer (account or payment) -->
+<!-- Detail drawer -->
 <dialog id="drawer" class="drawer" aria-labelledby="drawerTitle">
   <header class="drawer-head">
-    <h2 id="drawerTitle"></h2>
-    <button type="button" class="btn quiet" data-close>Close</button>
+    <div>
+      <h2 id="drawerTitle"></h2>
+      <p id="drawerSub" class="muted"></p>
+    </div>
+    <button type="button" class="btn btn-quiet" data-close>Close</button>
   </header>
   <div id="drawerBody" class="drawer-body"></div>
 </dialog>
 
-<!-- Freeze a device -->
+<!-- Freeze a phone -->
 <dialog id="freezeDialog" class="modal" aria-labelledby="freezeTitle">
   <form id="freezeForm" method="dialog">
-    <h2 id="freezeTitle">Freeze device</h2>
+    <h2 id="freezeTitle">Freeze phone</h2>
     <p id="freezeWho" class="muted"></p>
     <label for="freezeReason">Reason, shown to the owner</label>
     <input id="freezeReason" maxlength="120" placeholder="Owner reported the phone stolen">
+    <label class="check"><input id="freezeStolen" type="checkbox"> The owner reported it lost or stolen
+      <span class="muted">Payments signed after now are refunded to the owner, up to the offline balance.</span></label>
+    <p class="muted small">Its certificates are revoked; sellers' phones refuse it after their next sync.</p>
     <div class="modal-actions">
-      <button type="button" class="btn quiet" data-close>Cancel</button>
-      <button type="submit" class="btn danger">Freeze device</button>
+      <button type="button" class="btn btn-quiet" data-close>Cancel</button>
+      <button type="submit" class="btn btn-danger">Freeze phone</button>
     </div>
   </form>
 </dialog>
 
+<div id="tooltip" class="tooltip" role="status" hidden></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script src="portal.js"></script>

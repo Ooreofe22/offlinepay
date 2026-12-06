@@ -53,12 +53,13 @@ This repository is the **bank side** (Java 21, Spring Boot 3). The Android app t
 - **Stable error codes**: every error is `{code, message}`, and the app switches on `code` (see [Error codes](#error-codes))
 
 ### Admin portal and audit trail
-- **Admin portal** at `/portal/` (opening the server's address goes there). It refreshes every 3 s and is built to be projected during the defence:
-  - **Overview:** a live summary of money settled, bad tokens rejected and fraud caught, the latest payments and security events, and a count for each settlement check
-  - **Accounts:** search, suspend or reactivate, and a detail view with the account's phones, payments and security events
-  - **Devices:** freeze a phone (for example, reported stolen) or unfreeze it after review
-  - **Payments:** all or fraud only, with a detail view showing every field of the signed token
-  - **Security log:** every rejected token, filterable by check
+- **Admin portal** at `/portal/` (opening the server's address goes there): the bank's staff-only operations console, separate from the customer site. It refreshes every 5 s, follows light and dark mode, and works on a phone:
+  - **Books status** on every page: whether the double-entry ledger reconciles, from `/admin/reconciliation`
+  - **Overview:** settled volume, customers, bad tokens stopped and fraud caught; what needs a person (payments on hold, money held, accounts under review, frozen phones); settled volume per hour or day and stopped tokens by check, as charts with a table view; the latest payments and security events
+  - **Payments:** filter by settled, on hold, returned or fraud, search, and a detail view with every field of the signed token
+  - **Accounts:** balances and held money, reviews, suspend or reactivate, clear a review, and a detail view with phones, the ledger statement, payments and security events
+  - **Phones:** hardware level, offline wallet, certificate expiry; freeze (optionally as reported stolen, which applies the refund rule) or unfreeze
+  - **Security log**, **Ledger check** and **Audit log** of every change made from the console
 - Plain HTML, CSS and JavaScript in `src/main/resources/static/portal/`, with no build step
 - **Security event log**: every rejected or suspicious payment is recorded by type, which feeds the evaluation chapter's attack statistics
 

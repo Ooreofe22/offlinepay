@@ -63,7 +63,8 @@ The byte formats, field sizes and verification order are specified in `docs/PROT
   - `/offline/wallet` (plus `/load`, `/unload` and `/certificate`)
   - `/offline/sync` (tokens, unconfirmed, revocation list), `/offline/payments`
   - `/admin/*`: stats, accounts (list, detail with ledger statement, suspend, reactivate, clear-review), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events, reconciliation, audit log
-- **Not built yet:** the Flutter app (separate repo), iOS App Attest verification, and the admin portal's redesign (it doesn't show held money, reviews, reconciliation or the audit log yet).
+- **Not built yet:** the Flutter app (separate repo) and iOS App Attest verification.
+- **Separate customer site:** the landing page is its own Next.js repo (`Ooreofe22/owo-landing`), written for customers only. Never link the admin portal from it.
 
 ## Work to do (A–D done; kept as the record of what was asked)
 
