@@ -42,27 +42,30 @@ The byte formats, field sizes and verification order are specified in `docs/PROT
    - move money
 
    New checks are inserted *around* this order, never by reshuffling it.
-3. **Lock order** is users (sorted by id), then the payer's device. `OfflineWalletService` uses the same order, which is what prevents deadlocks.
+3. **Lock order** is users (sorted by id), then the payer's device, then (stolen-phone settlement only) its revocation row. `OfflineWalletService` and the release jobs use the same order, which is what prevents deadlocks. Read anything you'll later lock with a projection query, never by loading the entity first: a loaded entity is handed back stale by the locked read.
 4. **The receiver is always paid** for a payment that passed the offline checks. Fraud is recovered from the payer, and the payer's device is frozen. This is the bank guarantee the report argues for.
 5. **Every rejection is written to the security-event log** (`SecurityEvent`) with its reason. The log is the evidence for Chapter 4.
 6. Money moves from the reserve first; any shortfall comes from the payer's main balance.
-7. Stack: Java 21, Spring Boot 3.3.4, PostgreSQL (H2 in tests), jjwt 0.12.6. Keep the versions pinned, because Chapter 3 must list exact versions.
+7. Stack: Java 21, Spring Boot 3.3.4, PostgreSQL on Neon in production (H2 in dev and tests), jjwt 0.12.6. Keep the versions pinned, because Chapter 3 must list exact versions.
 
 ## Current state
 
 - **Already exists:**
-  - 47 Java files: auth (OTP via email, JWT, sessions), admin endpoints, offline wallet, devices, settlement, and the protocol classes.
-  - Tests: `ProtocolTest`, `SettlementIntegrationTest`, plus `PhoneSimulator` for building fake devices, certificates and tokens.
+  - Java code: auth (OTP via email, JWT, sessions), admin endpoints, offline wallet, devices, settlement, and the protocol classes.
+  - Admin portal: plain HTML/CSS/JS in `src/main/resources/static/portal/`, served at `/portal/`, using the `/admin/*` API with the `X-Admin-Key` header (checked by `AdminKeyFilter`).
+  - Deployment: Dockerfile + `railway.json` for Railway, Neon PostgreSQL via `DATABASE_URL`/`DATABASE_USERNAME`/`DATABASE_PASSWORD`. Steps in `docs/DEPLOYMENT.md`. The prod profile refuses to start with weak secrets (`ProductionSettingsCheck`).
+  - Tests: `AttackTest` (the 19 attacks), `SecurityChangesTest`, `UnclaimedPaymentsTest`, `ProtocolTest`, `ProtocolVectorsTest`, `SettlementIntegrationTest`, `AdminPortalTest`, `ApiBehaviourTest`, and `BenchmarkTest` (run with `-Dbenchmark=true`). Helpers: `TestAccounts` (creates users through the ledger), `PhoneSimulator`, `AttestationChains` (test-root attestation chains), `MutableClock` (moves the bank's clock forward), `TestBank` (issues certificates with any dates).
+  - A–D below are **done**: results in `docs/results/`, ERD in `docs/ERD.md`, sync/attestation API in `docs/PROTOCOL.md` section 7.
 - **Endpoints:**
   - `/auth/signup/*`, `/auth/login/*`, `/auth/refresh`, `/auth/logout`
   - `/offline/bank-public-key`
-  - `/offline/devices`
+  - `/offline/devices` (plus `/attestation-challenge` and `/{id}/freeze`)
   - `/offline/wallet` (plus `/load`, `/unload` and `/certificate`)
-  - `/offline/sync`, `/offline/payments`
-  - `/admin/*`: stats, accounts, devices, payments, security events
-- **Not built yet:** everything in "Work to do" below.
+  - `/offline/sync` (tokens, unconfirmed, revocation list), `/offline/payments`
+  - `/admin/*`: stats, accounts (list, detail with ledger statement, suspend, reactivate, clear-review), devices (list, freeze, unfreeze), payments (list, flagged, detail), security events, reconciliation, audit log
+- **Not built yet:** the Flutter app (separate repo), iOS App Attest verification, and the admin portal's redesign (it doesn't show held money, reviews, reconciliation or the audit log yet).
 
-## Work to do
+## Work to do (A–D done; kept as the record of what was asked)
 
 ### A. Security test suite (do this first)
 
@@ -84,7 +87,7 @@ These come from the security test plan. None of them changes the byte format.
    - Place these checks next to the certificate-consistency checks.
 2. **Revocation list** (fixes attack 15).
    - Add a `revoked_certificates` table: serial, device id, revokedAt, reason.
-   - Freezing a device (add `POST /offline/devices/{id}/freeze` for the owner; admin freeze already exists) revokes its current certificate.
+   - Freezing a device (add `POST /offline/devices/{id}/freeze` for the owner; admin freeze `POST /admin/devices/{id}/freeze` already exists and must also revoke) revokes its current certificate.
    - Every sync response returns the serials revoked within the last 7 days, because older certificates have expired anyway.
    - At settlement, a payment signed **after** the freeze time from a revoked certificate is still credited to a receiver who had not synced since the freeze. The loss is recorded against the bank, capped at the offline balance, and the owner is refunded. If the receiver had already received the revocation list, reject with `CERTIFICATE_REVOKED`.
    - The liability table is in `docs/DESIGN_DECISIONS.md`.
@@ -126,15 +129,29 @@ The full design is in `docs/DESIGN_DECISIONS.md`.
 
 ## How to work in this repo
 
-- Build and test with `mvn test` (there is no Maven wrapper yet). All tests must pass before committing.
+- Build and test with `mvn test` (there is no Maven wrapper yet). All tests must pass before committing. GitHub Actions (`.github/workflows/ci.yml`) runs them on every push; don't merge a red build.
 - Work on a branch per piece of work, for example `feat/attack-tests` or `feat/revocation`. Commit small, with clear messages. Open a PR to `main` when a piece is done.
-- Every new rejection code goes in four places:
+- Every new rejection code goes in five places:
   - `SettlementResult`
-  - the security-event log
+  - the security-event log (`SecurityEventType`)
+  - a Flyway migration that widens the `security_events.type` check constraint
   - `docs/PROTOCOL.md`, if it's visible to the app
   - the attack test that proves it
 - Don't add features beyond this list without asking the owner. This is an assessed final-year project, and the scope is fixed by its objectives.
 - Write code the owner can explain in a defence: readable, commented where the security reasoning isn't obvious, and with no clever tricks.
+
+## Engineering rules (agreed with the owner)
+
+1. **Money only moves through `LedgerService`.** It changes the balance and writes double-entry rows that add up to zero, in the caller's transaction. Never call `setBalanceKobo` or `setReservedKobo` anywhere else. All amounts are `long` kobo; JSON shows naira. `GET /admin/reconciliation` and `booksBalanceAfterPaymentsUnloadsAndFraudRecovery` must stay green.
+2. **Every endpoint that moves money is safe to retry.** Load and unload go through `IdempotencyService` with the `Idempotency-Key` header; any new money-moving endpoint must too. Settlement is idempotent through the payment ID.
+3. **Never trust the client.** The server re-runs every check and uses its own clock.
+4. **Bounded risk, defence in depth.** Each layer assumes the one before it failed (the report's core argument).
+5. **One protocol contract.** `docs/PROTOCOL.md` plus `docs/test-vectors/protocol-v1.json`. `ProtocolVectorsTest` must pass, and the Flutter app runs the same vectors. A byte-format change means a new version and a new vector file; `protocol-v1.json` never changes.
+6. **Schema changes are Flyway migrations.** Add `src/main/resources/db/migration/V<n>__what.sql`; never edit one that has run. Hibernate only validates (`ddl-auto=validate`). New enum values need a migration, because the columns have check constraints.
+7. **Errors are `{code, message}` with a code from `ErrorCode`.** Throw `ApiException`, never a bare `IllegalStateException`. Every admin change is written to `admin_actions` (`AdminAction`).
+8. **Security basics.** Secrets only in environment variables; the admin key never ships in the app; the prod profile refuses weak secrets (`ProductionSettingsCheck`).
+9. **Modular monolith.** Packages: `auth`, `ledger`, `idempotency`, `offline`, `admin`. Reads for reporting may use another package's repositories; changes to devices or money go through the owning package's service (e.g. admin freezing calls `OfflineWalletService.freezeDevice`).
+10. **Automated checks.** New behaviour comes with a test; CI runs everything.
 
 ## Objectives this backend serves (from Chapter 1)
 

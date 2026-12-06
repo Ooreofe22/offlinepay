@@ -1,0 +1,36 @@
+{
+  "description": "Owo protocol v1 test vectors. Any implementation (the Flutter app included) must rebuild these exact bytes from the fields, verify both signatures, and compute the same paymentId. ECDSA signatures are randomised, so implementations VERIFY the given signatures rather than reproduce them. Integers are signed 64-bit, big-endian; amounts in kobo; times in Unix seconds. Keys are test-only.",
+  "keys": {
+    "bankPublicKeyRawHex": "04e31cbaadc16d8465329094f8bd2b61359de4622d551b95ae35d017b6b7a7a22c7bb2d714bb34a07bd21327f7bfa20240386e0ce6e437e7399463483a166dba10",
+    "bankPrivateKeyPkcs8Hex": "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420ba4284f36943633ba79c76ab0f69be62833a82a2bc42cd9846d3b350ac185b02",
+    "payerPublicKeyRawHex": "046b7e04f5f243cc07dd5675b3cf56c1bb12cfda779d26ab025f2d2fceb3335a8a7842d74e6e97af4b510607fd0db625ce49110a62cb43ec20761638a56b8810a0",
+    "payerPrivateKeyPkcs8Hex": "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420a90a99ea48a76c19e54bc65e0b32c9fbbcbed44b7ba5bd3e0328880761e9f504"
+  },
+  "certificate": {
+    "serial": "6420482097606460395", "deviceId": "7715152127144038414", "limitKobo": "1500000",
+    "issuedAt": "1767225600", "expiresAt": "1767830400", "displayName": "Ada Okafor",
+    "signedBytesHex": "4301591a22735a9683eb6b11b9fba685100e046b7e04f5f243cc07dd5675b3cf56c1bb12cfda779d26ab025f2d2fceb3335a8a7842d74e6e97af4b510607fd0db625ce49110a62cb43ec20761638a56b8810a0000000000016e360000000006955b90000000000695ef3800a416461204f6b61666f72",
+    "bankSignatureHex": "304402203ddef9c216ab6efef1a61e2792d407490fa631e9f4b48176e814abbca131304302203957f911f91113e133a1cd53c4618a9429e5d43338bf0e87fb5f977a8123320e",
+    "base64url": "QwFZGiJzWpaD62sRufumhRAOBGt-BPXyQ8wH3VZ1s89WwbsSz9p3nSarAl8tL86zM1qKeELXTm6Xr0tRBgf9DbYlzkkRCmLLQ-wgdhY4pWuIEKAAAAAAABbjYAAAAABpVbkAAAAAAGle84AKQWRhIE9rYWZvckYwRAIgPd75wharbv7xph4nktQHSQ-mMen0tIF26BSrvKExMEMCIDlX-RH5ERPhM6HNU8RhipQp5dQzOL8Oh_tfl3qBIzIO"
+  },
+  "request": {
+    "receiverDeviceId": "3986979057414098737", "amountKobo": "250000", "nonce": "-5627117482990431777", "receiverName": "Bola Adeyemi",
+    "encodedHex": "5201375498542c16cf31000000000003d090b1e8767684f711df0c426f6c612041646579656d69",
+    "base64url": "UgE3VJhULBbPMQAAAAAAA9CQseh2doT3Ed8MQm9sYSBBZGV5ZW1p"
+  },
+  "token": {
+    "payerDeviceId": "7715152127144038414", "receiverDeviceId": "3986979057414098737", "amountKobo": "250000",
+    "counter": "3", "timestamp": "1767229200", "nonce": "-5627117482990431777",
+    "headerHex": "50016b11b9fba685100e375498542c16cf31000000000003d0900000000000000003000000006955c710b1e8767684f711df",
+    "payerSignatureHex": "3046022100ee1e827982be987c56c261cd6d1d5e587cb4bc104decbc5ebd651fa1de12a769022100f753c50536638f4a1e85bfa34333360d01fc3388646640886212a5f574734401",
+    "paymentId": "14c83d6b682b2c2084e2036e793e1c0ba552947bf77590ac870ba53c46202015",
+    "base64url": "UAFrEbn7poUQDjdUmFQsFs8xAAAAAAAD0JAAAAAAAAAAAwAAAABpVccQseh2doT3Ed8AvUMBWRoic1qWg-trEbn7poUQDgRrfgT18kPMB91WdbPPVsG7Es_ad50mqwJfLS_OszNainhC105ul69LUQYH_Q22Jc5JEQpiy0PsIHYWOKVriBCgAAAAAAAW42AAAAAAaVW5AAAAAABpXvOACkFkYSBPa2Fmb3JGMEQCID3e-cIWq27-8aYeJ5LUB0kPpjHp9LSBdugUq7yhMTBDAiA5V_kR-RET4TOhzVPEYYqUKeXUMzi_Dof7X5d6gSMyDkgwRgIhAO4egnmCvph8VsJhzW0dXlh8tLwQTey8Xr1lH6HeEqdpAiEA91PFBTZjj0oehb-jQzM2DQH8M4hkZkCIYhKl9XRzRAE",
+    "verifyAt": "1767229200",
+    "expectedOfflineResult": "VALID"
+  },
+  "tamperedToken": {
+    "note": "The token above with amountKobo raised to 2500000 after signing. Must fail the payer signature check.",
+    "base64url": "UAFrEbn7poUQDjdUmFQsFs8xAAAAAAAmJaAAAAAAAAAAAwAAAABpVccQseh2doT3Ed8AvUMBWRoic1qWg-trEbn7poUQDgRrfgT18kPMB91WdbPPVsG7Es_ad50mqwJfLS_OszNainhC105ul69LUQYH_Q22Jc5JEQpiy0PsIHYWOKVriBCgAAAAAAAW42AAAAAAaVW5AAAAAABpXvOACkFkYSBPa2Fmb3JGMEQCID3e-cIWq27-8aYeJ5LUB0kPpjHp9LSBdugUq7yhMTBDAiA5V_kR-RET4TOhzVPEYYqUKeXUMzi_Dof7X5d6gSMyDkgwRgIhAO4egnmCvph8VsJhzW0dXlh8tLwQTey8Xr1lH6HeEqdpAiEA91PFBTZjj0oehb-jQzM2DQH8M4hkZkCIYhKl9XRzRAE",
+    "expectedOfflineResult": "BAD_PAYER_SIGNATURE"
+  }
+}

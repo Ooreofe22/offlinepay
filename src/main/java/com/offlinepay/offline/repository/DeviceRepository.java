@@ -16,7 +16,9 @@ public interface DeviceRepository extends JpaRepository<Device, Long> {
 
     Optional<Device> findFirstByUserAndStatusInOrderByCreatedAtDesc(User user, List<DeviceStatus> statuses);
 
-    List<Device> findByStatusOrderByUpdatedAtDesc(DeviceStatus status);
+    long countByStatus(DeviceStatus status);
+
+    List<Device> findByUserIdOrderByCreatedAtDesc(String userId);
 
     List<Device> findAllByOrderByCreatedAtDesc();
 

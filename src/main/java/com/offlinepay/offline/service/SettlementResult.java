@@ -20,7 +20,12 @@ public record SettlementResult(
         SETTLED,
         /** Already settled earlier (e.g. the other party synced it first) - nothing changed. */
         ALREADY_SETTLED,
-        /** Failed a security check - no money moved. */
+        /**
+         * C: the payer reported it as unconfirmed; the money is held for the receiver to claim
+         * until the settlement deadline, then released back to the payer.
+         */
+        ON_HOLD,
+        /** Failed a security check - no money moved. rejectionReason says which one. */
         REJECTED
     }
 

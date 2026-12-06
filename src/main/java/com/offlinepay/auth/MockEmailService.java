@@ -6,11 +6,11 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 /**
- * Logs the OTP instead of sending a real email. Active only under dev/test/local
+ * Logs the OTP instead of sending a real email. Active only under dev/test
  * profiles - see application.properties. ResendEmailService takes over in prod.
  */
 @Service
-@Profile({"dev", "test", "local"})
+@Profile({"dev", "test"})
 public class MockEmailService implements EmailService {
 
     private static final Logger log = LoggerFactory.getLogger(MockEmailService.class);

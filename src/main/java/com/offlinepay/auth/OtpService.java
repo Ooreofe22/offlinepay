@@ -1,10 +1,13 @@
 package com.offlinepay.auth;
 
+import com.offlinepay.exception.ApiException;
+import com.offlinepay.exception.ErrorCode;
 import com.offlinepay.model.OtpCode;
 import com.offlinepay.model.OtpPurpose;
 import com.offlinepay.repository.OtpCodeRepository;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
@@ -32,7 +35,7 @@ public class OtpService {
         otpRepository.findTopByEmailAndPurposeOrderByCreatedAtDesc(email, purpose)
                 .filter(last -> Duration.between(last.getCreatedAt(), Instant.now()).getSeconds() < RESEND_COOLDOWN_SECONDS)
                 .ifPresent(last -> {
-                    throw new IllegalStateException("Please wait before requesting another code");
+                    throw new ApiException(ErrorCode.CODE_REQUESTED_TOO_SOON, "Please wait a minute before requesting another code");
                 });
 
         String code = generateSixDigitCode();
@@ -47,21 +50,26 @@ public class OtpService {
         emailService.sendOtp(email, code);
     }
 
-    @Transactional
+    /**
+     * Returns false for a wrong code and counts the attempt; throws when no code can be checked at all.
+     * Runs in its own transaction so the attempt count is saved even when the caller then fails
+     * and rolls back. Otherwise a wrong guess would never count, and the 5-attempt limit would not hold.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean verify(String email, OtpPurpose purpose, String submittedCode) {
         OtpCode otp = otpRepository.findTopByEmailAndPurposeAndConsumedFalseOrderByCreatedAtDesc(email, purpose)
-                .orElseThrow(() -> new IllegalStateException("No active code for this email"));
+                .orElseThrow(() -> new ApiException(ErrorCode.NO_ACTIVE_CODE, "No active code for this email - request a new one"));
 
         if (Instant.now().isAfter(otp.getExpiresAt())) {
-            throw new IllegalStateException("Code expired");
+            throw new ApiException(ErrorCode.CODE_EXPIRED, "Code expired - request a new one");
         }
         if (otp.getAttempts() >= MAX_ATTEMPTS) {
-            throw new IllegalStateException("Too many attempts - request a new code");
+            throw new ApiException(ErrorCode.TOO_MANY_ATTEMPTS, "Too many attempts - request a new code");
         }
 
         otp.setAttempts(otp.getAttempts() + 1);
 
-        boolean matches = hash(submittedCode).equals(otp.getCodeHash());
+        boolean matches = submittedCode != null && hash(submittedCode).equals(otp.getCodeHash());
         if (matches) {
             otp.setConsumed(true);
         }

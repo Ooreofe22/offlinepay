@@ -32,10 +32,6 @@ public class PhoneSimulator {
         return keys.getPublic().getEncoded();
     }
 
-    public KeyPair keys() {
-        return keys;
-    }
-
     public String name() {
         return name;
     }
@@ -65,6 +61,11 @@ public class PhoneSimulator {
     /** Payer side, scan 2: sign and show the payment QR. Counter goes up every time. */
     public PaymentToken pay(PaymentRequest request) {
         return PaymentToken.sign(request, certificate, counter++, System.currentTimeMillis() / 1000, keys.getPrivate());
+    }
+
+    /** ATTACK helper: sign with a counter AND a timestamp of the attacker's choosing (a tampered app's clock). */
+    public PaymentToken signAt(PaymentRequest request, long forcedCounter, long epochSeconds) {
+        return PaymentToken.sign(request, certificate, forcedCounter, epochSeconds, keys.getPrivate());
     }
 
     /** ATTACK helper: sign with a counter of the attacker's choosing (e.g. reuse one to double-spend). */

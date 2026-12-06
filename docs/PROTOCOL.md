@@ -60,20 +60,71 @@ Typical size: **317 bytes (423 QR characters)**. A QR code at error-correction l
 In this order (`OfflineVerifier.java`):
 
 1. Bank signature on the certificate is valid (using the bank public key bundled in the app)
-2. Certificate is not expired (receiver's clock)
-3. `certificate.deviceId == token.payerDeviceId`
-4. Payer signature on the token is valid (using the key inside the certificate)
-5. `token.receiverDeviceId` is **my** device ID
-6. `token.nonce` equals the nonce of the request **I** just showed
-7. `token.amountKobo` equals the amount I requested
-8. `0 < amountKobo <= certificate.limitKobo`
+2. Certificate is not expired (the app's **trusted clock**, not the settings clock)
+3. `certificate.serial` is **not** in the revocation list from my last sync → else `CERTIFICATE_REVOKED`
+4. `certificate.deviceId == token.payerDeviceId`
+5. Payer signature on the token is valid (using the key inside the certificate)
+6. `token.receiverDeviceId` is **my** device ID
+7. `token.nonce` equals the nonce of the request **I** just showed
+8. `token.amountKobo` equals the amount I requested
+9. `0 < amountKobo <= certificate.limitKobo`
 
 All pass → show "Payment verified", store the token as *pending sync*, and never accept that nonce again.
 
 ## 5. Rules for the payer's phone
 
-- The private key is generated **inside Android Keystore** and is never exported.
+- The private key is generated **inside Android Keystore** and is never exported. Create it with an attestation challenge from `GET /offline/devices/attestation-challenge` (`setAttestationChallenge`), and send the attestation chain when registering (section 7).
 - Require **fingerprint or PIN** before every signature.
 - **Increment and save the counter before showing the QR.** Never reuse a counter, even if the payment is cancelled; the server treats a reused counter as a double-spend.
 - Track the local offline balance: reserved amount minus unsynced payments sent. Refuse to sign when it would go below zero.
 - Keep every signed token until the server confirms it was settled.
+- **Save first:** write the signed token, the new counter and the lower balance in one storage transaction *before* showing the QR.
+- After showing the QR, ask the payer whether the seller's screen showed "Payment received". Yes → upload the token in `tokens`. No or unsure → upload it in `unconfirmed` (section 7).
+
+## 6. Test vectors
+
+`docs/test-vectors/protocol-v1.json` holds one fixed certificate, request and token, plus a tampered copy of the token. Each has its fields, its exact bytes in hex, its base64url QR text, and the expected offline verification result.
+
+Any implementation, the Flutter app included, must:
+
+1. rebuild the certificate's signed bytes, the request's bytes and the token's header bytes from the fields, and get exactly the hex in the file;
+2. decode each base64url string back into the same fields;
+3. verify the bank's and the payer's signatures with the public keys in the file (ECDSA signatures are randomised, so implementations verify these signatures rather than reproduce them);
+4. compute the same `paymentId`;
+5. get `VALID` for the token and `BAD_PAYER_SIGNATURE` for the tampered token.
+
+The vectors deliberately include a negative nonce and device IDs above 2^53, which catch the two most likely porting bugs: unsigned or 32-bit integers, and JavaScript-style number rounding. `ProtocolVectorsTest` runs these checks on the server. The keys in the file are for testing only.
+
+If the byte format ever changes, it gets a new version number and a new vector file. `protocol-v1.json` never changes.
+
+## 7. Sync, revocation and registration (server API the app depends on)
+
+None of this changes the byte formats above.
+
+**`POST /offline/sync`** body `{tokens: [...], unconfirmed: [...]}`. Both lists may be empty; at most 100 tokens in total.
+
+- `tokens`: payments I received, and payments I made that the seller confirmed. Each is settled.
+- `unconfirmed`: payments I signed but the seller never confirmed. Each goes **on hold**: the money leaves my offline balance, and the seller is paid if they upload it before the deadline. After the deadline nobody claimed it, so it comes back to my main balance at my next sync (`releasedToYou`).
+- The response carries `revokedCertificates: [{serial, deviceId, revokedAt, expiresAt}]`: every certificate frozen in the last 7 days. **Replace** the stored list with it, and check it before accepting any payment (section 4, step 3).
+- Sync at least daily, and every time the phone comes online.
+
+**Deadline.** A payment must reach the bank within **24 hours after its certificate expires**, judged by the bank's clock. Later uploads are rejected unless the payment already settled.
+
+**New rejection reasons** (per-token results of `/offline/sync`):
+
+| Reason | Meaning for the app |
+|---|---|
+| `TIMESTAMP_BEFORE_CERTIFICATE` | The payment claims to be signed before its certificate existed: a tampered payer app |
+| `SETTLEMENT_DEADLINE_PASSED` | Uploaded too late; nobody is paid |
+| `CERTIFICATE_REVOKED` | Signed after the payer's phone was frozen, and my phone already had the revocation list, so I should have refused it |
+
+**Results** can also be `ON_HOLD` (an `unconfirmed` upload, or already on hold).
+
+**`POST /offline/devices`** body `{publicKey, label, attestation: {platform, certificateChain}}`:
+
+- Android: `platform: "android"`, `certificateChain`: the key's attestation chain from `KeyStore.getCertificateChain(alias)`, leaf first, each certificate standard base64 DER.
+- iPhone: `platform: "ios"`. App Attest is not verified yet, so the phone registers as `UNVERIFIED`.
+- The response's `hardwareLevel` (`STRONGBOX`, `TEE`, `SOFTWARE`, `UNVERIFIED`) sets the offline limit (`walletLimit`): ₦20,000, ₦10,000, none, and a configurable amount (none by default). A `SOFTWARE` phone (key in software, or rooted) can only pay online.
+
+**`POST /offline/devices/{deviceId}/freeze`**: the owner freezes their own lost or stolen phone, for example from a new phone. Payments signed after this are refunded to the owner up to the offline balance, unless the seller had already synced the freeze.
+

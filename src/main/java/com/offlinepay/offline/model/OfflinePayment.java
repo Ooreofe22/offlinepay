@@ -55,6 +55,26 @@ public class OfflinePayment {
     @Column(nullable = false)
     private FraudFlag fraudFlag = FraudFlag.NONE;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private PaymentStatus status = PaymentStatus.SETTLED;
+
+    /** The payer certificate's expiry; the settlement deadline is this + 24 hours (B1). */
+    private Instant certificateExpiresAt;
+
+    /** When an unclaimed payment went back to the payer (C). */
+    private Instant releasedAt;
+
+    /** For a flagged payment: the receiver's credit is held until this time (B3). */
+    private Instant receiverCreditHeldUntil;
+
+    @Column(nullable = false)
+    private boolean receiverCreditReleased = false;
+
+    /** What the bank paid out of its own funds for this payment (a reported-stolen phone, B2 liability rule). */
+    @Column(nullable = false)
+    private long bankAbsorbedKobo = 0;
+
     /** Kobo recovered from the payer's main balance because the reserve did not cover this payment. */
     private long recoveredFromMainKobo = 0;
 

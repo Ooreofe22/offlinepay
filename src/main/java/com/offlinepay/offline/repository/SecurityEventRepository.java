@@ -9,4 +9,6 @@ import java.util.List;
 public interface SecurityEventRepository extends JpaRepository<SecurityEvent, Long> {
     List<SecurityEvent> findAllByOrderByCreatedAtDesc();
     long countByType(SecurityEventType type);
+    List<SecurityEvent> findBySubmittedByUserIdOrderByCreatedAtDesc(String userId);
+    List<SecurityEvent> findByPayerDeviceIdInOrderByCreatedAtDesc(List<Long> deviceIds);
 }

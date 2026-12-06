@@ -1,7 +1,9 @@
 package com.offlinepay.offline;
 
+import com.offlinepay.exception.ApiException;
+import com.offlinepay.exception.ErrorCode;
+import com.offlinepay.ledger.LedgerService;
 import com.offlinepay.model.User;
-import com.offlinepay.model.UserStatus;
 import com.offlinepay.offline.model.DeviceStatus;
 import com.offlinepay.offline.model.FraudFlag;
 import com.offlinepay.offline.model.SecurityEventType;
@@ -13,14 +15,17 @@ import com.offlinepay.offline.service.SettlementResult;
 import com.offlinepay.offline.service.SettlementService;
 import com.offlinepay.offline.service.BankKeyService;
 import com.offlinepay.repository.UserRepository;
+import com.offlinepay.offline.service.Money;
 import com.offlinepay.support.PhoneSimulator;
+import com.offlinepay.support.TestAccounts;
+import org.junit.jupiter.api.function.Executable;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,17 +42,18 @@ class SettlementIntegrationTest {
     @Autowired BankKeyService bankKeys;
     @Autowired UserRepository users;
     @Autowired DeviceRepository devices;
+    @Autowired LedgerService ledger;
+    @Autowired TransactionTemplate tx;
+
+    private static void assertRefused(ErrorCode expected, Executable action) {
+        assertEquals(expected, assertThrows(ApiException.class, action).code());
+    }
 
     /** A user with ₦50,000, a registered phone and (optionally) a loaded offline wallet. */
     private record Person(User user, PhoneSimulator phone) {}
 
     private Person person(String name, String loadNaira) {
-        User u = new User();
-        u.setEmail(name.toLowerCase() + "-" + UUID.randomUUID() + "@test.ng");
-        u.setDisplayName(name);
-        u.setStatus(UserStatus.ACTIVE);
-        u.setBalance(new BigDecimal("50000.00"));
-        users.save(u);
+        User u = TestAccounts.create(name, 5_000_000, users, ledger, tx);
 
         PhoneSimulator phone = new PhoneSimulator(name);
         var device = wallet.registerDevice(u.getId(), phone.publicKeyX509(), name + "'s phone");
@@ -60,7 +66,11 @@ class SettlementIntegrationTest {
     }
 
     private BigDecimal balance(Person p) {
-        return users.findById(p.user().getId()).orElseThrow().getBalance();
+        return Money.toNaira(users.findById(p.user().getId()).orElseThrow().getBalanceKobo());
+    }
+
+    private BigDecimal held(Person p) {
+        return Money.toNaira(users.findById(p.user().getId()).orElseThrow().getHeldKobo());
     }
 
     private long reserveKobo(Person p) {
@@ -164,13 +174,14 @@ class SettlementIntegrationTest {
         assertEquals(SettlementResult.Status.SETTLED, second.status());
         assertEquals(FraudFlag.DOUBLE_SPEND, second.fraudFlag());
         assertNaira("56000", balance(bayo));
-        assertNaira("56000", balance(chidi));       // bank guarantee: honest receiver is paid
+        assertNaira("50000", balance(chidi));       // bank guarantee: honest receiver is paid...
+        assertNaira("6000", held(chidi));           // ...but money from a flagged payment is held for 48 hours (B3)
         assertNaira("38000", balance(ada));         // ₦2,000 shortfall recovered from Ada's main balance
         assertEquals(0, reserveKobo(ada));
         assertEquals(DeviceStatus.FROZEN, devices.findById(ada.phone().deviceId()).orElseThrow().getStatus());
 
         // a frozen device cannot load more money or get a new certificate
-        assertThrows(IllegalStateException.class, () -> wallet.load(ada.user().getId(), new BigDecimal("1000")));
+        assertRefused(ErrorCode.DEVICE_FROZEN, () -> wallet.load(ada.user().getId(), new BigDecimal("1000")));
     }
 
     @Test
@@ -185,7 +196,8 @@ class SettlementIntegrationTest {
         assertEquals(FraudFlag.NONE, settlement.settle(a.toBase64Url(), bayo.user().getId()).fraudFlag());
         assertEquals(FraudFlag.OVERSPEND, settlement.settle(b.toBase64Url(), chidi.user().getId()).fraudFlag());
 
-        assertNaira("54000", balance(chidi));
+        assertNaira("50000", balance(chidi));
+        assertNaira("4000", held(chidi));           // flagged payment: credited, but held (B3)
         assertNaira("42000", balance(ada));         // 50,000 - 5,000 loaded - 3,000 recovered
         assertEquals(DeviceStatus.FROZEN, devices.findById(ada.phone().deviceId()).orElseThrow().getStatus());
     }
@@ -193,7 +205,7 @@ class SettlementIntegrationTest {
     @Test
     void walletLimitIsEnforced() {
         Person ada = person("Ada", "15000");
-        assertThrows(IllegalStateException.class, () -> wallet.load(ada.user().getId(), new BigDecimal("6000")));
+        assertRefused(ErrorCode.WALLET_LIMIT_EXCEEDED, () -> wallet.load(ada.user().getId(), new BigDecimal("6000")));
         assertEquals(1_500_000, reserveKobo(ada));
     }
 
@@ -209,7 +221,28 @@ class SettlementIntegrationTest {
     void newPhoneCannotBeRegisteredWhileMoneyIsStillOnTheOldOne() {
         Person ada = person("Ada", "10000");
         PhoneSimulator newPhone = new PhoneSimulator("Ada");
-        assertThrows(IllegalStateException.class,
+        assertRefused(ErrorCode.WALLET_NOT_EMPTY,
                 () -> wallet.registerDevice(ada.user().getId(), newPhone.publicKeyX509(), "new phone"));
+    }
+
+    @Test
+    void booksBalanceAfterPaymentsUnloadsAndFraudRecovery() {
+        Person ada = person("Ada", "5000");
+        Person bayo = person("Bayo", "2000");
+        Person chidi = person("Chidi", null);
+
+        // a normal payment, an unload, then a double-spend that is recovered from Ada's main balance
+        settlement.settle(ada.phone().payWithCounter(bayo.phone().requestPayment(400_000), 0).toBase64Url(), bayo.user().getId());
+        wallet.unload(bayo.user().getId(), new BigDecimal("500"));
+        settlement.settle(ada.phone().payWithCounter(chidi.phone().requestPayment(400_000), 0).toBase64Url(), chidi.user().getId());
+
+        var books = ledger.reconcile();
+        assertTrue(books.balanced(), () -> "Books don't balance: " + books.problems());
+
+        // Ada's statement has 6 lines: signup bonus (main +50,000), load (main -5,000, reserve +5,000),
+        // payment 1 (reserve -4,000), and the double-spend (reserve -1,000, then main -3,000)
+        var lines = ledger.statement(ada.user().getId());
+        assertEquals(6, lines.size());
+        assertEquals(-300_000, lines.get(0).getAmountKobo()); // newest first: the shortfall taken from her main balance
     }
 }
