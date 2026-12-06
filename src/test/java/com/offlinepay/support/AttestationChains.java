@@ -8,15 +8,10 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 import java.math.BigInteger;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -24,9 +19,8 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * Builds Android-style key attestation chains for tests, signed by the test-only root in
- * src/test/resources/attestation (trusted only under the test profile). Real phones produce
- * the same structure, signed up to Google's roots.
+ * Builds Android-style key attestation chains for tests, signed by TestAttestationRoot (generated
+ * in memory and trusted only in tests). Real phones produce the same structure, signed up to Google's roots.
  */
 public final class AttestationChains {
 
@@ -35,13 +29,12 @@ public final class AttestationChains {
 
     private AttestationChains() {}
 
-    /** The base64 DER chain [leaf, root] attesting this phone's key. */
+    /** The base64 DER chain [leaf, root] attesting this phone's key, signed up to TestAttestationRoot. */
     public static List<String> chain(PublicKey phoneKey, int securityLevel, boolean locked, int bootState,
                                      String base64UrlChallenge) throws Exception {
-        PrivateKey rootKey = loadRootKey();
-        X509Certificate root = loadRoot();
-        return List.of(b64(leaf(phoneKey, securityLevel, locked, bootState, base64UrlChallenge, rootKey, root.getSubjectX500Principal().getName())),
-                b64(root));
+        X509Certificate root = TestAttestationRoot.CERT;
+        return List.of(b64(leaf(phoneKey, securityLevel, locked, bootState, base64UrlChallenge, TestAttestationRoot.KEYS.getPrivate(),
+                root.getSubjectX500Principal().getName())), b64(root));
     }
 
     /** A well-formed chain whose root is NOT trusted by the server. */
@@ -84,18 +77,6 @@ public final class AttestationChains {
         var builder = new JcaX509v3CertificateBuilder(name, BigInteger.TWO, Date.from(Instant.now().minus(1, ChronoUnit.DAYS)),
                 Date.from(Instant.now().plus(365, ChronoUnit.DAYS)), name, kp.getPublic());
         return new JcaX509CertificateConverter().getCertificate(builder.build(new JcaContentSignerBuilder("SHA256withECDSA").build(kp.getPrivate())));
-    }
-
-    private static X509Certificate loadRoot() throws Exception {
-        try (var in = Files.newInputStream(Path.of("src/test/resources/attestation/test-root.pem"))) {
-            return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
-        }
-    }
-
-    private static PrivateKey loadRootKey() throws Exception {
-        String pem = Files.readString(Path.of("src/test/resources/attestation/test-root-key.pem"))
-                .replaceAll("-----[A-Z ]+-----", "").replaceAll("\\s", "");
-        return KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(pem)));
     }
 
     private static String b64(X509Certificate c) throws Exception {

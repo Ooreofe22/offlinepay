@@ -8,6 +8,8 @@ data/
 .env.*
 !.env.example
 *.pem
+# Google's public attestation root certificates (no secrets)
+!src/main/resources/attestation/google-roots.pem
 *.key
 *.p12
 *.jks

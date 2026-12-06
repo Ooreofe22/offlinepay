@@ -1,0 +1,2 @@
+# Test classpath only: adds a freshly generated attestation root to the trusted roots before each test context starts
+org.springframework.context.ApplicationContextInitializer=com.offlinepay.support.TestAttestationRoot
